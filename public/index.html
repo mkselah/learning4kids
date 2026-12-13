@@ -1,37 +1,136 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta charset="UTF-8">
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0"
+  >
+
   <title>Dashboard</title>
-  <link rel="stylesheet" href="style.css" />
+
+  <link
+    rel="stylesheet"
+    href="/style.css"
+  >
 </head>
+
 <body>
+
   <header>
-    <h1 id="title">Dashboard</h1>
+
+    <h1 id="title">
+      Dashboard
+    </h1>
+
     <div class="row">
-      <nav id="sourceSwitch" class="switch">
-        <button data-source="weekly">Weekly</button>
-        <button data-source="monthly">Monthly</button>
+
+      <nav
+        id="sourceSwitch"
+        class="switch"
+        aria-label="Assessment type"
+      >
+
+        <button
+          type="button"
+          data-source="weekly"
+        >
+          Weekly
+        </button>
+
+        <button
+          type="button"
+          data-source="monthly"
+        >
+          Monthly
+        </button>
+
       </nav>
-      <a id="guideLink" class="nav-link" href="/guide">📖 Guide</a>
-      <a class="nav-link" href="/analysis">🧠 Analysis</a>
+
+      <a
+        class="nav-link"
+        href="/sessions"
+      >
+        ⚽ Sessions
+      </a>
+
+      <a
+        id="guideLink"
+        class="nav-link"
+        href="/guide"
+      >
+        📖 Guide
+      </a>
+
+      <a
+        class="nav-link"
+        href="/analysis"
+      >
+        🧠 Analysis
+      </a>
+
     </div>
+
   </header>
+
   <section class="controls row">
-    <button id="reloadBtn">↻ Refresh</button>
-    <div id="filters" class="row"></div>
-    <span id="status"></span>
+
+    <button
+      id="reloadBtn"
+      type="button"
+    >
+      ↻ Refresh
+    </button>
+
+    <div
+      id="filters"
+      class="row"
+    ></div>
+
+    <span
+      id="status"
+      role="status"
+    ></span>
+
   </section>
-  <section id="kpis" class="kpis"></section>
-  <section id="latest" hidden></section>
+
+  <section
+    id="kpis"
+    class="kpis"
+  ></section>
+
+  <section
+    id="latest"
+    hidden
+  ></section>
+
   <main id="sections"></main>
+
   <details class="panel">
-    <summary>📋 Data</summary>
+
+    <summary>
+      📋 Data
+    </summary>
+
     <p id="tableNote"></p>
-    <div class="table-wrap"><table id="dataTable"></table></div>
+
+    <div class="table-wrap">
+
+      <table id="dataTable"></table>
+
+    </div>
+
   </details>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
-  <script src="app.js"></script>
+
+  <script
+    src="https://cdn.jsdelivr.net/npm/chart.js@4"
+  ></script>
+
+  <script
+    type="module"
+    src="/app.js"
+  ></script>
+
 </body>
 </html>

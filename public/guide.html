@@ -2,28 +2,842 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0"
+  />
+
+  <meta
+    name="theme-color"
+    content="#2d6cdf"
+  />
+
   <title>Skill guide</title>
-  <link rel="stylesheet" href="style.css" />
-  <link rel="stylesheet" href="guide.css" />
+
+  <link
+    rel="stylesheet"
+    href="/style.css"
+  />
+
+  <link
+    rel="stylesheet"
+    href="/guide.css"
+  />
 </head>
+
 <body>
+
+  <!-- ==========================================
+       Header
+       ========================================== -->
+
   <header>
-    <h1 id="pageTitle">Skill guide</h1>
+
+    <h1>
+      📖 <span id="pageTitle">Skill guide</span>
+    </h1>
+
     <div class="row">
-      <nav id="modeSwitch" class="switch">
-        <button data-mode="weekly">Weekly</button>
-        <button data-mode="monthly">Monthly</button>
+
+      <nav
+        id="modeSwitch"
+        class="switch"
+        aria-label="Assessment type"
+      >
+
+        <button
+          type="button"
+          data-mode="weekly"
+          aria-pressed="false"
+        >
+          Weekly
+        </button>
+
+        <button
+          type="button"
+          data-mode="monthly"
+          aria-pressed="false"
+        >
+          Monthly
+        </button>
+
       </nav>
-      <a id="backLink" class="nav-link" href="/">← Dashboard</a>
+
+      <a
+        id="backLink"
+        class="nav-link"
+        href="/"
+      >
+        ← Dashboard
+      </a>
+
+      <a
+        class="nav-link"
+        href="/analysis"
+      >
+        🧠 Analysis
+      </a>
+
     </div>
+
   </header>
-  <div class="picker">
-    <button id="prevBtn" aria-label="Previous skill">‹</button>
-    <select id="skill" aria-label="Skill"></select>
-    <button id="nextBtn" aria-label="Next skill">›</button>
-  </div>
-  <main id="guide" class="guide"></main>
-  <script src="guide.js"></script>
+
+  <!-- ==========================================
+       Sticky skill toolbar
+       ========================================== -->
+
+  <section
+    class="guide-toolbar"
+    aria-label="Skill selection"
+  >
+
+    <div class="toolbar-inner">
+
+      <!-- Search -->
+
+      <div class="search-row">
+
+        <input
+          id="skillSearch"
+          type="search"
+          placeholder="🔍 Search skills or sections…"
+          aria-label="Search skills or sections"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+        />
+
+        <button
+          id="clearSearch"
+          type="button"
+          title="Clear search and filters"
+          aria-label="Clear search and filters"
+        >
+          Clear
+        </button>
+
+      </div>
+
+      <!-- Filters -->
+
+      <div class="toolbar-options">
+
+        <button
+          id="favouritesFilter"
+          type="button"
+          aria-pressed="false"
+        >
+          ★ Favourites (0)
+        </button>
+
+        <button
+          id="draftsFilter"
+          type="button"
+          aria-pressed="false"
+        >
+          Drafts (0)
+        </button>
+
+        <button
+          id="compactBtn"
+          type="button"
+          aria-pressed="false"
+        >
+          Compact
+        </button>
+
+      </div>
+
+      <!-- Skill navigation -->
+
+      <div class="picker">
+
+        <button
+          id="prevBtn"
+          type="button"
+          aria-label="Previous skill"
+          title="Previous skill"
+        >
+          ‹
+        </button>
+
+        <select
+          id="skill"
+          aria-label="Select skill"
+        ></select>
+
+        <button
+          id="nextBtn"
+          type="button"
+          aria-label="Next skill"
+          title="Next skill"
+        >
+          ›
+        </button>
+
+      </div>
+
+      <!-- Selection and draft status -->
+
+      <div class="picker-meta">
+
+        <span id="resultCount">
+          Loading skills…
+        </span>
+
+        <span
+          id="draftStatus"
+          role="status"
+          aria-live="polite"
+        ></span>
+
+      </div>
+
+    </div>
+
+  </section>
+
+  <!-- ==========================================
+       Browser storage warning
+       ========================================== -->
+
+  <div
+    id="storageWarning"
+    class="storage-warning"
+    role="alert"
+    hidden
+  ></div>
+
+  <!-- ==========================================
+       Main guide
+       ========================================== -->
+
+  <main class="guide">
+
+    <!-- No matching skills -->
+
+    <section
+      id="emptyState"
+      class="card empty-state"
+      hidden
+    >
+
+      <h2>No matching skills</h2>
+
+      <p>
+        Try another search or clear your filters.
+      </p>
+
+      <button
+        id="showAllBtn"
+        type="button"
+        class="primary"
+      >
+        Show all skills
+      </button>
+
+    </section>
+
+    <!-- ========================================
+         Selected skill observation
+         ======================================== -->
+
+    <div
+      id="observation"
+      hidden
+    >
+
+      <!-- ======================================
+           Skill scoring descriptions
+           ====================================== -->
+
+      <section class="card">
+
+        <div class="skill-heading">
+
+          <div>
+
+            <div
+              id="skillSection"
+              class="skill-section"
+            ></div>
+
+            <h2
+              id="skillTitle"
+              class="skill-title"
+            ></h2>
+
+          </div>
+
+          <button
+            id="favouriteBtn"
+            class="favourite-btn"
+            type="button"
+            aria-label="Add to favourites"
+            aria-pressed="false"
+            title="Toggle favourite"
+          >
+            ☆
+          </button>
+
+        </div>
+
+        <!-- Additional skill information -->
+
+        <div
+          id="skillNote"
+          class="skill-note"
+          hidden
+        ></div>
+
+        <!-- Scoring rubric -->
+
+        <details
+          id="rubricDetails"
+          open
+        >
+
+          <summary>
+            📖 Scoring descriptions
+          </summary>
+
+          <ul
+            id="levels"
+            class="levels"
+          ></ul>
+
+        </details>
+
+      </section>
+
+      <!-- ======================================
+           Action counter
+           ====================================== -->
+
+      <section class="card">
+
+        <div class="card-head">
+
+          <span>
+            ⚽ Record actions
+          </span>
+
+          <span
+            id="actionCount"
+            class="action-count"
+            aria-live="polite"
+          >
+            0 actions
+          </span>
+
+        </div>
+
+        <!-- Scoring buttons -->
+
+        <div
+          id="tapRow"
+          class="tap-row"
+          role="group"
+          aria-label="Record action points"
+        >
+
+          <button
+            type="button"
+            class="tap c0"
+            data-p="0"
+            aria-label="Record zero points"
+          >
+            0
+          </button>
+
+          <button
+            type="button"
+            class="tap c1"
+            data-p="1"
+            aria-label="Record one point"
+          >
+            1
+          </button>
+
+          <button
+            type="button"
+            class="tap c2"
+            data-p="2"
+            aria-label="Record two points"
+          >
+            2
+          </button>
+
+          <button
+            type="button"
+            class="tap c3"
+            data-p="3"
+            aria-label="Record three points"
+          >
+            3
+          </button>
+
+        </div>
+
+        <!-- Current statistics -->
+
+        <div class="result">
+
+          <div class="result-metrics">
+
+            <div>
+
+              <span>Points</span>
+
+              <strong id="pointTotal">
+                0 / 0
+              </strong>
+
+            </div>
+
+            <div>
+
+              <span>Percentage</span>
+
+              <strong id="percentage">
+                –
+              </strong>
+
+            </div>
+
+            <div>
+
+              <span>Average (0–3)</span>
+
+              <strong id="average">
+                –
+              </strong>
+
+            </div>
+
+            <div>
+
+              <span>Variation (SD)</span>
+
+              <strong id="deviation">
+                –
+              </strong>
+
+            </div>
+
+          </div>
+
+          <div class="result-score">
+
+            <div
+              id="scoreValue"
+              class="big"
+            >
+              –
+            </div>
+
+            <div
+              id="scoreLabel"
+              class="score-label"
+            >
+              Score
+            </div>
+
+          </div>
+
+        </div>
+
+        <!-- Recent actions -->
+
+        <div
+          id="history"
+          class="history"
+          aria-label="Recent recorded actions"
+        ></div>
+
+        <p
+          id="historyHint"
+          class="small-text"
+          hidden
+        ></p>
+
+        <!-- Counter controls -->
+
+        <div class="counter-actions">
+
+          <button
+            id="undoBtn"
+            type="button"
+            disabled
+          >
+            ↶ Undo last
+          </button>
+
+          <button
+            id="resetBtn"
+            type="button"
+            disabled
+          >
+            ↺ Reset actions
+          </button>
+
+        </div>
+
+        <!-- Maximum action warning -->
+
+        <div
+          id="actionLimit"
+          class="msg warn"
+          role="alert"
+          hidden
+        ></div>
+
+      </section>
+
+      <!-- ======================================
+           Observation coverage
+           ====================================== -->
+
+      <section class="card coverage-card">
+
+        <div class="card-head">
+
+          <span>
+            📊 Observation coverage
+          </span>
+
+          <span
+            id="coverageLabel"
+            class="coverage-label"
+          >
+            Not observed
+          </span>
+
+        </div>
+
+        <!-- Five coverage segments -->
+
+        <div
+          id="coverageMeter"
+          class="coverage-meter"
+          aria-hidden="true"
+        >
+
+          <span></span>
+          <span></span>
+          <span></span>
+          <span></span>
+          <span></span>
+
+        </div>
+
+        <p
+          id="coverageDescription"
+          class="description"
+        ></p>
+
+        <!-- Consistency -->
+
+        <div class="consistency">
+
+          <div class="card-head">
+
+            <span>
+              🎯 Consistency
+            </span>
+
+            <span
+              id="consistencyLabel"
+              class="consistency-label"
+            >
+              Not enough observations
+            </span>
+
+          </div>
+
+          <p
+            id="consistencyDescription"
+            class="description"
+          ></p>
+
+        </div>
+
+      </section>
+
+      <!-- ======================================
+           Action distribution
+           ====================================== -->
+
+      <details
+        id="distributionDetails"
+        class="card"
+        open
+      >
+
+        <summary>
+          📈 Action distribution
+        </summary>
+
+        <!-- Generated by guide.js -->
+
+        <div
+          id="distribution"
+          class="distribution"
+        ></div>
+
+        <!-- Action rate cards -->
+
+        <div class="rate-grid">
+
+          <!-- Three-point actions -->
+
+          <div class="rate-card rate-good">
+
+            <span>
+              3-point actions
+            </span>
+
+            <strong id="threeRate">
+              –
+            </strong>
+
+            <small id="threeCount">
+              No actions
+            </small>
+
+          </div>
+
+          <!-- At least two points -->
+
+          <div class="rate-card rate-positive">
+
+            <span>
+              At least 2 points
+            </span>
+
+            <strong id="twoPlusRate">
+              –
+            </strong>
+
+            <small id="twoPlusCount">
+              No actions
+            </small>
+
+          </div>
+
+          <!-- Below two points -->
+
+          <div class="rate-card rate-warning">
+
+            <span>
+              Below 2 points
+            </span>
+
+            <strong id="belowTwoRate">
+              –
+            </strong>
+
+            <small id="belowTwoCount">
+              No actions
+            </small>
+
+          </div>
+
+          <!-- Zero-point actions -->
+
+          <div class="rate-card rate-bad">
+
+            <span>
+              0-point actions
+            </span>
+
+            <strong id="zeroRate">
+              –
+            </strong>
+
+            <small id="zeroCount">
+              No actions
+            </small>
+
+          </div>
+
+        </div>
+
+        <p class="small-text">
+          Three-point actions are included in the
+          at-least-two-point rate. Zero-point actions
+          are included in the below-two-point rate.
+        </p>
+
+      </details>
+
+      <!-- ======================================
+           Save observation
+           ====================================== -->
+
+      <section class="card">
+
+        <div class="card-head">
+
+          <span>
+            💾
+            <span id="saveHeading">
+              Save observation
+            </span>
+          </span>
+
+        </div>
+
+        <!-- Session information -->
+
+        <div class="save-grid">
+
+          <label
+            class="field"
+            for="sessDate"
+          >
+
+            <span>
+              Session date
+            </span>
+
+            <input
+              id="sessDate"
+              type="date"
+              required
+            />
+
+          </label>
+
+          <label
+            class="field"
+            for="sessType"
+          >
+
+            <span id="typeLabel">
+              Type
+            </span>
+
+            <select id="sessType">
+
+              <option value="">
+                –
+              </option>
+
+            </select>
+
+          </label>
+
+        </div>
+
+        <!-- Observation notes -->
+
+        <label
+          class="field notes-field"
+          for="notesBox"
+        >
+
+          <span>
+            📝 Observation notes
+          </span>
+
+          <textarea
+            id="notesBox"
+            rows="4"
+            placeholder="What went well? What needs improvement? Describe specific situations…"
+            aria-describedby="notesHint notesLength"
+          ></textarea>
+
+        </label>
+
+        <div class="notes-meta">
+
+          <span id="notesHint">
+            Actions or notes are required.
+          </span>
+
+          <span id="notesLength">
+            0 / 5000
+          </span>
+
+        </div>
+
+        <!-- Save button -->
+
+        <button
+          id="saveBtn"
+          class="primary save-btn"
+          type="button"
+          disabled
+        >
+          Save observation
+        </button>
+
+        <!-- Discard draft -->
+
+        <button
+          id="discardBtn"
+          class="discard-btn"
+          type="button"
+          disabled
+        >
+          🗑 Discard actions and notes
+        </button>
+
+        <!-- Save confirmation or error -->
+
+        <div
+          id="saveMessage"
+          class="msg"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+
+        <p class="small-text">
+          Drafts are stored on this device when browser
+          storage is available. Saving sends the current
+          skill observation to Google Sheets.
+        </p>
+
+      </section>
+
+      <!-- ======================================
+           Scoring explanation
+           ====================================== -->
+
+      <details
+        id="howDetails"
+        class="card"
+      >
+
+        <summary>
+          ℹ️ How scoring works
+        </summary>
+
+        <div id="howContent"></div>
+
+      </details>
+
+    </div>
+
+  </main>
+
+  <!-- ==========================================
+       JavaScript
+       ========================================== -->
+
+  <noscript>
+    <div class="storage-warning">
+      JavaScript must be enabled to use the skill guide.
+    </div>
+  </noscript>
+
+  <script
+    type="module"
+    src="/guide.js"
+  ></script>
+
 </body>
 </html>
