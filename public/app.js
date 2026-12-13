@@ -1,618 +1,1781 @@
+/**
+ * Learning4Kids
+ * Google Form dashboard.
+ *
+ * Phase 1C:
+ * - Shared skill definitions
+ * - Shared API client
+ * - Shared mean calculation
+ *
+ * Skill log integration remains planned for Phase 5.
+ */
+
+import {
+  WEEKLY_METRICS,
+  MONTHLY_SECTIONS,
+  isValidSkillSource,
+} from "/shared/skills.js";
+
+import {
+  mean,
+} from "/shared/scoring.js";
+
+import {
+  dashboardApi,
+} from "/api.js";
+
 const $ = (id) => document.getElementById(id);
-const COLORS = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f",
-                "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
-// ---------- Weekly: rating columns (notes are in "<name> count") ----------
-const WEEKLY_METRICS = [
-  "Technical execution",
-  "Decision-making",
-  "Scanning and awareness",
-  "Off-ball movement and support",
-  "Defending, pressing, and recovery",
-  "Mentality and body language",
-  "Coachability and listening",
+
+const COLORS = [
+  "#4e79a7",
+  "#f28e2b",
+  "#e15759",
+  "#76b7b2",
+  "#59a14f",
+  "#edc948",
+  "#b07aa1",
+  "#ff9da7",
+  "#9c755f",
+  "#bab0ac",
 ];
-// ---------- Monthly: sections (column names exactly as in the sheet header) ----------
-const MONTHLY_SECTIONS = [
-  { title: "Technical skills", cols: [
-    "First touch/ball control",
-    "Passing",
-    "Dribbling/1v1",
-    "Shooting",
-    "Finishing",
-    "Weak foot",
-    "Turns/change direction",
-    "Finter/body feints",
-    "Top før bund",
-  ] },
-  { title: "Boldholder", cols: [
-    "Technique (boldholder)",
-    "Decision-making (boldholder)",
-    "Scanning (boldholder)",
-    "Timing (boldholder)",
-    "Positioning/body orientation (boldholder)",
-    "Pressure handling (boldholder)",
-    "Maskering/disguise (boldholder)",
-  ] },
-  { title: "Medspiller", cols: [
-    "Support position (medspiller)",
-    "Scanning (medspiller)",
-    "Movement (medspiller)",
-    "Timing (medspiller)",
-    "Body position (medspiller)",
-    "Communication (Medspiller)",
-    "Forfinteløb (medspiller)",
-  ] },
-  { title: "Presspiller", cols: [
-    "Press timing (presspiller)",
-    "Press angle (presspiller)",
-    "Speed intensity (presspiller)",
-    "Body position (presspiller)",
-    "Top-før-bund (presspiller)",
-    "Reaction after trigger (presspiller)",
-    "Discipline (presspiller)",
-    "Scanning (presspiller)",
-  ] },
-  { title: "Støttespiller", cols: [
-    "Cover position (Støttespiller)",
-    "Tracking (Støttespiller)",
-    "Distance (Støttespiller)",
-    "Scanning (Støttespiller)",
-    "Blocking lanes (Støttespiller)",
-    "Recovery movement (Støttespiller)",
-    "Communication (Støttespiller)",
-  ] },
-  { title: "Mentality", cols: [
-    "Confidence/bravery",
-    "Handling mistakes",
-    "Work rate",
-    "Concentration",
-    "Coachability/listening",
-    "Teamwork/kindness",
-    "Communication",
-    "Enjoyment/fun",
-  ] },
-];
-// ---------- Per-source settings ----------
+
 const CONFIG = {
   weekly: {
     label: "Weekly",
+
     filters: [
-      { col: "Type", label: "Type", options: ["Training", "Match", "Freeplay"] },
-      { col: "Opponent level", label: "Level", options: ["A", "B", "C"] },
+      {
+        col: "Type",
+        label: "Type",
+        options: [
+          "Training",
+          "Match",
+          "Freeplay",
+        ],
+      },
+
+      {
+        col: "Opponent level",
+        label: "Level",
+        options: ["A", "B", "C"],
+      },
     ],
   },
+
   monthly: {
     label: "Monthly",
+
     filters: [
-      { col: "Event", label: "Event", options: ["Match", "Training", "Free play"] },
-      { col: "Video analysis?", label: "Video", options: ["Video", "No video"] },
-      { col: "Opponent level", label: "Level", options: ["A", "B", "C"] },
+      {
+        col: "Event",
+        label: "Event",
+        options: [
+          "Match",
+          "Training",
+          "Free play",
+        ],
+      },
+
+      {
+        col: "Video analysis?",
+        label: "Video",
+        options: [
+          "Video",
+          "No video",
+        ],
+      },
+
+      {
+        col: "Opponent level",
+        label: "Level",
+        options: ["A", "B", "C"],
+      },
     ],
   },
 };
+
 let source = "weekly";
-let data = { columns: [], rows: [] };
-const cache = {};                                  // source -> loaded data
-const filterState = { weekly: {}, monthly: {} };   // source -> { column: value }
-let instances = [];                                // Chart.js objects currently on screen
-let dateCols = { ev: -1, ts: -1 };
+
+let data = {
+  columns: [],
+  rows: [],
+};
+
+const cache = {};
+
+const filterState = {
+  weekly: {},
+  monthly: {},
+};
+
+let instances = [];
+
+let dateCols = {
+  ev: -1,
+  ts: -1,
+};
+
 let loadToken = 0;
-async function api(path, body = {}) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const r = await fetch(path, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-App-Password": localStorage.getItem("appPassword") || "",
-      },
-      body: JSON.stringify(body),
-    });
-    if (r.status === 401) {
-      const pw = prompt("Password:");
-      if (pw === null) throw new Error("Password required");
-      localStorage.setItem("appPassword", pw);
-      continue;
-    }
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(j.error || r.statusText);
-    return j;
+
+/* ---------- Helpers ---------- */
+
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (character) =>
+      ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;",
+      })[character]
+  );
+
+const fmt = (number) =>
+  Number.isFinite(number)
+    ? number.toLocaleString(
+      undefined,
+      {
+        maximumFractionDigits: 2,
+      }
+    )
+    : "–";
+
+const setStatus = (text) => {
+  $("status").textContent = text;
+};
+
+const showError = (error) => {
+  setStatus(
+    "Error: " + error.message
+  );
+};
+
+const norm = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/\s+/g, "");
+
+const normVal = (value) =>
+  String(value ?? "")
+    .toLowerCase()
+    .replace(/[\s-]+/g, "");
+
+function findCol(name) {
+  return data.columns.findIndex(
+    (column) =>
+      norm(column.name) === norm(name)
+  );
+}
+
+function toNum(value) {
+  if (Number.isFinite(value)) {
+    return value;
   }
-  throw new Error("Wrong password");
+
+  if (value == null || value === "") {
+    return null;
+  }
+
+  const number = parseFloat(
+    String(value).replace(",", ".")
+  );
+
+  return Number.isFinite(number)
+    ? number
+    : null;
 }
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (n) => (Number.isFinite(n) ? n.toLocaleString(undefined, { maximumFractionDigits: 2 }) : "–");
-const setStatus = (t) => ($("status").textContent = t);
-const showError = (e) => setStatus("Error: " + e.message);
-// Match column names ignoring spaces and upper/lower case
-const norm = (s) => String(s ?? "").toLowerCase().replace(/\s+/g, "");
-const findCol = (name) => data.columns.findIndex((c) => norm(c.name) === norm(name));
-// Match filter values ignoring spaces, hyphens and case ("Freeplay" = "Free play")
-const normVal = (s) => String(s ?? "").toLowerCase().replace(/[\s-]+/g, "");
-// Accept numbers even if the column was detected as text (e.g. "3" or "3,5")
-function toNum(v) {
-  if (typeof v === "number") return v;
-  if (v == null || v === "") return null;
-  const n = parseFloat(String(v).replace(",", "."));
-  return Number.isFinite(n) ? n : null;
-}
-const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
-// ---------- Weekly / Monthly switch (remembered in the URL hash) ----------
+
+/* ---------- Mode switch ---------- */
+
 function sourceFromHash() {
-  const h = location.hash.replace("#", "").toLowerCase();
-  return CONFIG[h] ? h : "weekly";
+  const hash = location.hash
+    .slice(1)
+    .toLowerCase();
+
+  return isValidSkillSource(hash)
+    ? hash
+    : "weekly";
 }
+
 function updateSwitch() {
-  document.querySelectorAll("#sourceSwitch button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.source === source));
-  $("guideLink").href = "/guide#" + source; // open the guide in the same mode
+  document
+    .querySelectorAll("#sourceSwitch button")
+    .forEach((button) => {
+      const active =
+        button.dataset.source === source;
+
+      button.classList.toggle(
+        "active",
+        active
+      );
+
+      button.setAttribute(
+        "aria-pressed",
+        String(active)
+      );
+    });
+
+  $("guideLink").href =
+    `/guide#${source}`;
 }
-document.querySelectorAll("#sourceSwitch button").forEach((b) => {
-  b.onclick = () => { location.hash = b.dataset.source; };
-});
-window.addEventListener("hashchange", () => switchSource().catch(showError));
-async function switchSource() {
-  source = sourceFromHash();
-  if (location.hash !== "#" + source) history.replaceState(null, "", "#" + source);
-  updateSwitch();
-  await load(false);
-}
-// ---------- Loading ----------
-async function load(force) {
-  const token = ++loadToken;
-  const src = source;
-  if (force || !cache[src]) {
-    setStatus(`Loading ${CONFIG[src].label.toLowerCase()} data…`);
-    const d = await api("/api/data", { source: src });
-    cache[src] = { ...d, loadedAt: new Date() };
-  }
-  if (token !== loadToken) return; // user switched while loading
-  data = cache[src];
-  computeDateCols();
-  $("title").textContent = document.title = data.title || CONFIG[src].label;
-  renderFilters();
-  render();
-  setStatus(`${data.rows.length} rows · tab "${data.tab}" · loaded ${data.loadedAt.toLocaleTimeString()}`);
-}
-$("reloadBtn").onclick = () => load(true).catch(showError);
-// ---------- Dates: "Date of event" if filled, otherwise Timestamp ----------
-function computeDateCols() {
-  const ts = findCol("Timestamp");
-  dateCols = {
-    ev: findCol("Date of event"),
-    ts: ts !== -1 ? ts : data.columns.findIndex((c) => c.type === "date"),
-  };
-}
-const hasDates = () => dateCols.ev !== -1 || dateCols.ts !== -1;
-const pad = (n) => String(n).padStart(2, "0");
-// Value → "YYYY-MM-DD" (accepts "YYYY-MM-DD…" and US "M/D/YYYY…")
-function toISODate(v) {
-  if (v == null || v === "") return null;
-  const s = String(v).trim();
-  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return m[0];
-  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (m) return `${m[3]}-${pad(m[1])}-${pad(m[2])}`;
-  return null;
-}
-function rowDate(r) {
-  for (const i of [dateCols.ev, dateCols.ts]) {
-    if (i === -1) continue;
-    const d = toISODate(r[i]);
-    if (d) return d;
-  }
-  return null;
-}
-// Oldest first. Same day → ordered by Timestamp.
-function sortByDate(rows) {
-  const key = (r) => `${rowDate(r) || ""} ${dateCols.ts !== -1 ? String(r[dateCols.ts] ?? "") : ""}`;
-  return rows.map((r) => [key(r), r]).sort((a, b) => (a[0] > b[0] ? 1 : a[0] < b[0] ? -1 : 0)).map((x) => x[1]);
-}
-// ---------- Quick filter buttons ----------
-function renderFilters() {
-  const state = filterState[source];
-  $("filters").innerHTML = CONFIG[source].filters.map((f, n) => {
-    const cur = state[f.col] || "";
-    const btns = [["", "All"], ...f.options.map((o) => [o, o])].map(([v, l]) =>
-      `<button class="chip${v === cur ? " active" : ""}" data-f="${n}" data-v="${esc(v)}">${esc(l)}</button>`
-    ).join("");
-    const missing = findCol(f.col) === -1 ? `<span class="missing-inline">(column not found)</span>` : "";
-    return `<div class="filter-group"><span class="filter-label">${esc(f.label)}</span>${btns}${missing}</div>`;
-  }).join("");
-  $("filters").querySelectorAll("button").forEach((b) => {
-    b.onclick = () => {
-      const f = CONFIG[source].filters[b.dataset.f];
-      filterState[source][f.col] = b.dataset.v;
-      renderFilters();
-      render();
+
+document
+  .querySelectorAll("#sourceSwitch button")
+  .forEach((button) => {
+    button.onclick = () => {
+      location.hash = button.dataset.source;
     };
   });
+
+window.addEventListener(
+  "hashchange",
+
+  () => switchSource().catch(showError)
+);
+
+async function switchSource() {
+  source = sourceFromHash();
+
+  if (location.hash !== `#${source}`) {
+    history.replaceState(
+      null,
+      "",
+      `#${source}`
+    );
+  }
+
+  updateSwitch();
+
+  clearDashboard();
+
+  await load(false);
 }
-function filteredRows() {
-  const state = filterState[source];
-  const active = CONFIG[source].filters
-    .map((f) => [findCol(f.col), state[f.col]])
-    .filter(([i, v]) => i !== -1 && v);
-  return data.rows.filter((r) => active.every(([i, v]) => normVal(r[i]) === normVal(v)));
+
+/* ---------- Data loading ---------- */
+
+function destroyCharts() {
+  for (const chart of instances) {
+    chart.destroy();
+  }
+
+  instances = [];
 }
-// ---------- Series: average per date ----------
-// `cols` can be one column index or an array of them. With several columns,
-// each column is averaged per date first, then those averages are averaged
-// (so every column counts equally).
-function series(rows, cols) {
-  const list = Array.isArray(cols) ? cols : [cols];
-  const dated = hasDates();
-  const groups = new Map(); // key -> per column [sum, count]
-  rows.forEach((r, n) => {
-    let key;
-    if (!dated) key = String(n + 1);
-    else {
-      key = rowDate(r);
-      if (!key) return;
+
+function clearDashboard() {
+  destroyCharts();
+
+  $("filters").replaceChildren();
+
+  $("kpis").replaceChildren();
+
+  $("latest").replaceChildren();
+
+  $("latest").hidden = true;
+
+  $("sections").replaceChildren();
+
+  $("dataTable").replaceChildren();
+
+  $("tableNote").textContent = "";
+
+  $("title").textContent =
+    CONFIG[source].label;
+
+  document.title = CONFIG[source].label;
+}
+
+async function load(force) {
+  const token = ++loadToken;
+
+  const requestedSource = source;
+
+  try {
+    if (force || !cache[requestedSource]) {
+      setStatus(
+        `Loading ${requestedSource} data…`
+      );
+
+      const result = await dashboardApi.load(
+        requestedSource
+      );
+
+      if (token !== loadToken) {
+        return;
+      }
+
+      cache[requestedSource] = {
+        ...result,
+
+        loadedAt: new Date(),
+      };
     }
-    list.forEach((yi, j) => {
-      const y = toNum(r[yi]);
-      if (y == null) return;
-      if (!groups.has(key)) groups.set(key, list.map(() => [0, 0]));
-      const g = groups.get(key)[j];
-      g[0] += y;
-      g[1]++;
-    });
-  });
-  const entries = [...groups].map(([k, g]) => {
-    const avgs = g.filter(([, c]) => c > 0).map(([s, c]) => s / c);
-    return [k, avgs.reduce((a, b) => a + b, 0) / avgs.length];
-  });
-  if (dated) entries.sort((a, b) => (a[0] > b[0] ? 1 : -1));
-  return { labels: entries.map((e) => e[0]), values: entries.map((e) => e[1]) };
-}
-// Average of the given columns within one row (one review)
-function rowMean(r, cols) {
-  return mean(cols.map((i) => toNum(r[i])).filter((v) => v != null));
-}
-// One entry per review (row), oldest first, only rows with values
-function reviewSeries(rows, cols) {
-  return sortByDate(rows)
-    .map((r) => ({ r, date: rowDate(r), v: rowMean(r, cols) }))
-    .filter((x) => Number.isFinite(x.v));
-}
-// ---------- Trends ----------
-const TREND_EPS = 0.005; // smaller differences count as "no change"
-const TREND = {
-  1: ["▲", "up", "Improving"],
-  "-1": ["▼", "down", "Getting worse"],
-  0: ["▶", "flat", "No change"],
-};
-function trendOf(recent, prev) {
-  if (!Number.isFinite(recent) || !Number.isFinite(prev)) return null;
-  return recent > prev + TREND_EPS ? 1 : recent < prev - TREND_EPS ? -1 : 0;
-}
-// "YYYY-MM-DD" shifted by days/months → "YYYY-MM-DD"
-function shiftISO(iso, { days = 0, months = 0 }) {
-  const d = new Date(iso + "T00:00:00Z");
-  d.setUTCMonth(d.getUTCMonth() + months);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-// Weekly: overall average + last 14 days vs. the 2 months before that
-function weeklyStats(rows, cols) {
-  const { labels, values } = series(rows, cols);
-  const all = mean(values);
-  if (!hasDates() || !labels.length) return { all, recent: NaN, prev: NaN, trend: null };
-  // Anchored on the newest date in the data. To anchor on today instead, use:
-  // const end = new Date().toISOString().slice(0, 10);
-  const end = labels[labels.length - 1];
-  const recentFrom = shiftISO(end, { days: -13 });         // last 14 days incl. end
-  const prevFrom = shiftISO(recentFrom, { months: -2 });   // 2 months before that
-  const recentVals = [], prevVals = [];
-  labels.forEach((d, i) => {
-    if (d > end) return;
-    if (d >= recentFrom) recentVals.push(values[i]);
-    else if (d >= prevFrom) prevVals.push(values[i]);
-  });
-  const recent = mean(recentVals), prev = mean(prevVals);
-  return { all, recent, prev, trend: trendOf(recent, prev) };
-}
-// Monthly: overall average + latest review vs. average of the 3 reviews before it
-function monthlyStats(rows, cols) {
-  const all = mean(series(rows, cols).values);
-  const reviews = reviewSeries(rows, cols);
-  if (!reviews.length) return { all, recent: NaN, prev: NaN, trend: null };
-  const recent = reviews[reviews.length - 1].v;
-  const prev = mean(reviews.slice(-4, -1).map((x) => x.v));
-  return { all, recent, prev, trend: trendOf(recent, prev) };
-}
-// ---------- Top cards ----------
-function kpiCard(title, st, sub) {
-  const t = st.trend == null ? null : TREND[st.trend];
-  const arrow = t
-    ? `<span class="trend ${t[1]}" title="${t[2]}">${t[0]}</span>`
-    : `<span class="trend flat" title="Not enough data for a trend">–</span>`;
-  return `<div class="kpi">
-      <div class="kpi-value">${fmt(st.all)} ${arrow}</div>
-      <div class="kpi-label">${esc(title)}</div>
-      <div class="kpi-sub">${sub}</div>
-    </div>`;
-}
-function renderKpis(rows) {
-  const empty = { all: NaN, recent: NaN, prev: NaN, trend: null };
-  if (source === "weekly") {
-    $("kpis").innerHTML = WEEKLY_METRICS.map((name) => {
-      const i = findCol(name);
-      const st = i === -1 ? empty : weeklyStats(rows, [i]);
-      return kpiCard(name, st, `14 d: ${fmt(st.recent)} · prev 2 mo: ${fmt(st.prev)}`);
-    }).join("");
-  } else {
-    $("kpis").innerHTML = MONTHLY_SECTIONS.map((sec) => {
-      const found = sec.cols.map(findCol).filter((i) => i !== -1);
-      const st = found.length ? monthlyStats(rows, found) : empty;
-      return kpiCard(sec.title, st, `latest: ${fmt(st.recent)} · prev 3: ${fmt(st.prev)}`);
-    }).join("");
+
+    if (token !== loadToken) {
+      return;
+    }
+
+    data = cache[requestedSource];
+
+    computeDateCols();
+
+    const title =
+      data.title ||
+      CONFIG[requestedSource].label;
+
+    $("title").textContent = title;
+
+    document.title = title;
+
+    renderFilters();
+
+    render();
+
+    setStatus(
+      `${data.rows.length} rows · ` +
+      `tab "${data.tab}" · loaded ` +
+      data.loadedAt.toLocaleTimeString()
+    );
+  } catch (error) {
+    if (token === loadToken) {
+      throw error;
+    }
   }
 }
-// ---------- Line chart ----------
-function lineConfig(label, rows, cols, color, fill = false) {
-  const { labels, values } = series(rows, cols);
+
+$("reloadBtn").onclick = () => {
+  load(true).catch(showError);
+};
+
+/* ---------- Dates ---------- */
+
+function computeDateCols() {
+  const timestamp = findCol("Timestamp");
+
+  dateCols = {
+    ev: findCol("Date of event"),
+
+    ts: timestamp !== -1
+      ? timestamp
+      : data.columns.findIndex(
+        (column) => column.type === "date"
+      ),
+  };
+}
+
+function hasDates() {
+  return (
+    dateCols.ev !== -1 ||
+    dateCols.ts !== -1
+  );
+}
+
+const pad = (number) =>
+  String(number).padStart(2, "0");
+
+function toISODate(value) {
+  if (value == null || value === "") {
+    return null;
+  }
+
+  const text = String(value).trim();
+
+  let match = text.match(
+    /^(\d{4})-(\d{2})-(\d{2})/
+  );
+
+  if (match) {
+    return match[0];
+  }
+
+  match = text.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})/
+  );
+
+  if (match) {
+    return (
+      `${match[3]}-` +
+      `${pad(match[1])}-` +
+      `${pad(match[2])}`
+    );
+  }
+
+  return null;
+}
+
+function rowDate(row) {
+  for (const index of [
+    dateCols.ev,
+    dateCols.ts,
+  ]) {
+    if (index === -1) {
+      continue;
+    }
+
+    const date = toISODate(
+      row[index]
+    );
+
+    if (date) {
+      return date;
+    }
+  }
+
+  return null;
+}
+
+function sortByDate(rows) {
+  const key = (row) => {
+    const date = rowDate(row) || "";
+
+    const timestamp = dateCols.ts !== -1
+      ? String(row[dateCols.ts] ?? "")
+      : "";
+
+    return `${date} ${timestamp}`;
+  };
+
+  return rows
+    .map((row) => [key(row), row])
+    .sort(
+      (a, b) => a[0].localeCompare(b[0])
+    )
+    .map((item) => item[1]);
+}
+
+function shiftISO(
+  iso,
+  {
+    days = 0,
+    months = 0,
+  }
+) {
+  const date = new Date(
+    `${iso}T00:00:00Z`
+  );
+
+  date.setUTCMonth(
+    date.getUTCMonth() + months
+  );
+
+  date.setUTCDate(
+    date.getUTCDate() + days
+  );
+
+  return date.toISOString().slice(0, 10);
+}
+
+/* ---------- Quick filters ---------- */
+
+function renderFilters() {
+  const state = filterState[source];
+
+  $("filters").innerHTML = CONFIG[source]
+    .filters
+    .map((filter, index) => {
+      const current = state[filter.col] || "";
+
+      const options = [
+        ["", "All"],
+
+        ...filter.options.map(
+          (option) => [option, option]
+        ),
+      ];
+
+      const buttons = options.map(
+        ([value, label]) => `
+          <button
+            type="button"
+            class="chip${value === current ? " active" : ""}"
+            data-f="${index}"
+            data-v="${esc(value)}"
+          >
+            ${esc(label)}
+          </button>
+        `
+      ).join("");
+
+      const missing = findCol(filter.col) === -1
+        ? `
+          <span class="missing-inline">
+            (column not found)
+          </span>
+        `
+        : "";
+
+      return `
+        <div class="filter-group">
+          <span class="filter-label">
+            ${esc(filter.label)}
+          </span>
+
+          ${buttons}
+
+          ${missing}
+        </div>
+      `;
+    })
+    .join("");
+
+  $("filters")
+    .querySelectorAll("button")
+    .forEach((button) => {
+      button.onclick = () => {
+        const filter = CONFIG[source]
+          .filters[button.dataset.f];
+
+        filterState[source][filter.col] =
+          button.dataset.v;
+
+        renderFilters();
+
+        render();
+      };
+    });
+}
+
+function filteredRows() {
+  const state = filterState[source];
+
+  const active = CONFIG[source].filters
+    .map(
+      (filter) => [
+        findCol(filter.col),
+        state[filter.col],
+      ]
+    )
+    .filter(
+      ([index, value]) =>
+        index !== -1 && value
+    );
+
+  return data.rows.filter(
+    (row) =>
+      active.every(
+        ([index, value]) =>
+          normVal(row[index]) === normVal(value)
+      )
+  );
+}
+
+/* ---------- Form rating series ---------- */
+
+/**
+ * First average every column per date.
+ * Then give each available column equal weight.
+ */
+function series(rows, columns) {
+  const list = Array.isArray(columns)
+    ? columns
+    : [columns];
+
+  const dated = hasDates();
+
+  const groups = new Map();
+
+  rows.forEach((row, rowIndex) => {
+    const key = dated
+      ? rowDate(row)
+      : String(rowIndex + 1);
+
+    if (!key) {
+      return;
+    }
+
+    list.forEach((columnIndex, index) => {
+      const value = toNum(
+        row[columnIndex]
+      );
+
+      if (value == null) {
+        return;
+      }
+
+      if (!groups.has(key)) {
+        groups.set(
+          key,
+          list.map(() => [])
+        );
+      }
+
+      groups.get(key)[index].push(value);
+    });
+  });
+
+  const entries = [...groups].map(
+    ([key, values]) => {
+      const averages = values.map(
+        (columnValues) => mean(columnValues)
+      );
+
+      return [
+        key,
+        mean(averages),
+      ];
+    }
+  );
+
+  if (dated) {
+    entries.sort(
+      (a, b) => a[0].localeCompare(b[0])
+    );
+  }
+
+  return {
+    labels: entries.map(
+      (entry) => entry[0]
+    ),
+
+    values: entries.map(
+      (entry) => entry[1]
+    ),
+  };
+}
+
+function rowMean(row, columns) {
+  return mean(
+    columns.map(
+      (index) => toNum(row[index])
+    )
+  );
+}
+
+function reviewSeries(rows, columns) {
+  return sortByDate(rows)
+    .map((row) => ({
+      r: row,
+
+      date: rowDate(row),
+
+      v: rowMean(row, columns),
+    }))
+    .filter(
+      (item) => Number.isFinite(item.v)
+    );
+}
+
+/* ---------- Existing dashboard trends ---------- */
+
+/**
+ * Preserve current form trend rules until Phase 5.
+ */
+const TREND_EPS = 0.005;
+
+const TREND = {
+  1: [
+    "▲",
+    "up",
+    "Improving",
+  ],
+
+  "-1": [
+    "▼",
+    "down",
+    "Getting worse",
+  ],
+
+  0: [
+    "▶",
+    "flat",
+    "No change",
+  ],
+};
+
+function trendOf(recent, previous) {
+  if (
+    !Number.isFinite(recent) ||
+    !Number.isFinite(previous)
+  ) {
+    return null;
+  }
+
+  if (recent > previous + TREND_EPS) {
+    return 1;
+  }
+
+  if (recent < previous - TREND_EPS) {
+    return -1;
+  }
+
+  return 0;
+}
+
+function weeklyStats(rows, columns) {
+  const {
+    labels,
+    values,
+  } = series(rows, columns);
+
+  const all = mean(values);
+
+  if (!hasDates() || !labels.length) {
+    return {
+      all,
+      recent: null,
+      prev: null,
+      trend: null,
+    };
+  }
+
+  const end = labels.at(-1);
+
+  const recentFrom = shiftISO(
+    end,
+    {
+      days: -13,
+    }
+  );
+
+  const previousFrom = shiftISO(
+    recentFrom,
+    {
+      months: -2,
+    }
+  );
+
+  const recentValues = [];
+
+  const previousValues = [];
+
+  labels.forEach((date, index) => {
+    if (date > end) {
+      return;
+    }
+
+    if (date >= recentFrom) {
+      recentValues.push(values[index]);
+    } else if (date >= previousFrom) {
+      previousValues.push(values[index]);
+    }
+  });
+
+  const recent = mean(recentValues);
+
+  const prev = mean(previousValues);
+
+  return {
+    all,
+    recent,
+    prev,
+    trend: trendOf(recent, prev),
+  };
+}
+
+function monthlyStats(rows, columns) {
+  const all = mean(
+    series(rows, columns).values
+  );
+
+  const reviews = reviewSeries(
+    rows,
+    columns
+  );
+
+  if (!reviews.length) {
+    return {
+      all,
+      recent: null,
+      prev: null,
+      trend: null,
+    };
+  }
+
+  const recent = reviews.at(-1).v;
+
+  const prev = mean(
+    reviews
+      .slice(-4, -1)
+      .map((item) => item.v)
+  );
+
+  return {
+    all,
+    recent,
+    prev,
+    trend: trendOf(recent, prev),
+  };
+}
+
+/* ---------- KPI cards ---------- */
+
+function kpiCard(title, statistics, subtitle) {
+  const trend = statistics.trend == null
+    ? null
+    : TREND[statistics.trend];
+
+  const arrow = trend
+    ? `
+      <span
+        class="trend ${trend[1]}"
+        title="${trend[2]}"
+      >
+        ${trend[0]}
+      </span>
+    `
+    : `
+      <span
+        class="trend flat"
+        title="Not enough data for a trend"
+      >
+        –
+      </span>
+    `;
+
+  return `
+    <div class="kpi">
+
+      <div class="kpi-value">
+        ${fmt(statistics.all)}
+        ${arrow}
+      </div>
+
+      <div class="kpi-label">
+        ${esc(title)}
+      </div>
+
+      <div class="kpi-sub">
+        ${subtitle}
+      </div>
+
+    </div>
+  `;
+}
+
+function renderKpis(rows) {
+  const empty = {
+    all: null,
+    recent: null,
+    prev: null,
+    trend: null,
+  };
+
+  if (source === "weekly") {
+    $("kpis").innerHTML = WEEKLY_METRICS
+      .map((name) => {
+        const index = findCol(name);
+
+        const statistics = index === -1
+          ? empty
+          : weeklyStats(rows, [index]);
+
+        return kpiCard(
+          name,
+          statistics,
+
+          `14 d: ${fmt(statistics.recent)} · ` +
+          `prev 2 mo: ${fmt(statistics.prev)}`
+        );
+      })
+      .join("");
+
+    return;
+  }
+
+  $("kpis").innerHTML = MONTHLY_SECTIONS
+    .map((section) => {
+      const found = section.cols
+        .map(findCol)
+        .filter((index) => index !== -1);
+
+      const statistics = found.length
+        ? monthlyStats(rows, found)
+        : empty;
+
+      return kpiCard(
+        section.title,
+        statistics,
+
+        `latest: ${fmt(statistics.recent)} · ` +
+        `prev 3: ${fmt(statistics.prev)}`
+      );
+    })
+    .join("");
+}
+
+/* ---------- Charts ---------- */
+
+function addChart(canvas, config) {
+  if (!window.Chart) {
+    canvas.parentElement.textContent =
+      "Chart.js could not be loaded.";
+
+    return;
+  }
+
+  instances.push(
+    new window.Chart(canvas, config)
+  );
+}
+
+function lineConfig(
+  label,
+  rows,
+  columns,
+  color,
+  fill = false
+) {
+  const {
+    labels,
+    values,
+  } = series(rows, columns);
+
   return {
     type: "line",
+
     data: {
       labels,
-      datasets: [{
-        label,
-        data: values,
-        borderColor: color,
-        backgroundColor: fill ? color + "33" : color, // light fill for average chart
-        fill,
-        borderWidth: fill ? 3 : 2,
-        tension: 0.25,
-        pointRadius: 3,
-        spanGaps: true,
-      }],
+
+      datasets: [
+        {
+          label,
+
+          data: values,
+
+          borderColor: color,
+
+          backgroundColor: fill
+            ? color + "33"
+            : color,
+
+          fill,
+
+          borderWidth: fill ? 3 : 2,
+
+          tension: 0.25,
+
+          pointRadius: 3,
+
+          spanGaps: true,
+        },
+      ],
     },
+
     options: {
       maintainAspectRatio: false,
+
       plugins: {
-        legend: { display: false },
-        tooltip: { callbacks: { label: (ctx) => `${label}: ${fmt(ctx.parsed.y)}` } },
+        legend: {
+          display: false,
+        },
+
+        tooltip: {
+          callbacks: {
+            label: (context) =>
+              `${label}: ${fmt(context.parsed.y)}`,
+          },
+        },
       },
+
       scales: {
-        x: { grid: { display: false } },
-        y: { min: 1, max: 5, ticks: { stepSize: 1 }, grid: { display: false } },
+        x: {
+          grid: {
+            display: false,
+          },
+        },
+
+        y: {
+          min: 1,
+
+          max: 5,
+
+          ticks: {
+            stepSize: 1,
+          },
+
+          grid: {
+            display: false,
+          },
+        },
       },
     },
   };
 }
-// ---------- Weekly: one chart + notes log per rating ----------
-function notesHtml(rows, scoreIdx, noteIdx, noteName) {
-  if (noteIdx === -1) {
-    return `<div class="missing">Notes column "${esc(noteName)}" not found</div>`;
+
+/* ---------- Weekly notes ---------- */
+
+function notesHtml(
+  rows,
+  scoreIndex,
+  noteIndex,
+  noteName
+) {
+  if (noteIndex === -1) {
+    return `
+      <div class="missing">
+        Notes column "${esc(noteName)}" not found
+      </div>
+    `;
   }
-  const typeIdx = findCol("Type");
+
+  const typeIndex = findCol("Type");
+
   const items = sortByDate(rows)
-    .filter((r) => r[noteIdx] != null && String(r[noteIdx]).trim() !== "")
-    .reverse(); // newest first
-  if (!items.length) return `<div class="notes-empty">No notes yet</div>`;
-  return `<div class="notes-title">Notes (${items.length})</div>
-    <div class="notes-wrap"><table class="notes-table">
-      <thead><tr><th>Date</th><th>Type</th><th>Score</th><th>Note</th></tr></thead>
-      <tbody>${items.map((r) => `<tr>
-        <td>${esc(rowDate(r) || "")}</td>
-        <td>${esc(typeIdx === -1 ? "" : r[typeIdx])}</td>
-        <td class="num">${fmt(toNum(r[scoreIdx]))}</td>
-        <td class="note">${esc(r[noteIdx])}</td>
-      </tr>`).join("")}</tbody>
-    </table></div>`;
+    .filter(
+      (row) =>
+        row[noteIndex] != null &&
+        String(row[noteIndex]).trim() !== ""
+    )
+    .reverse();
+
+  if (!items.length) {
+    return `
+      <div class="notes-empty">
+        No notes yet
+      </div>
+    `;
+  }
+
+  return `
+    <div class="notes-title">
+      Notes (${items.length})
+    </div>
+
+    <div class="notes-wrap">
+
+      <table class="notes-table">
+
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Type</th>
+            <th>Score</th>
+            <th>Note</th>
+          </tr>
+        </thead>
+
+        <tbody>
+          ${items.map(
+            (row) => `
+              <tr>
+                <td>
+                  ${esc(rowDate(row) || "")}
+                </td>
+
+                <td>
+                  ${esc(typeIndex === -1 ? "" : row[typeIndex])}
+                </td>
+
+                <td class="num">
+                  ${fmt(toNum(row[scoreIndex]))}
+                </td>
+
+                <td class="note">
+                  ${esc(row[noteIndex])}
+                </td>
+              </tr>
+            `
+          ).join("")}
+        </tbody>
+
+      </table>
+
+    </div>
+  `;
 }
+
 function renderWeekly(rows) {
-  const section = document.createElement("section");
+  const section = document.createElement(
+    "section"
+  );
+
   section.className = "category";
-  section.innerHTML = `<h2>Weekly ratings</h2><div class="grid wide"></div>`;
+
+  section.innerHTML = `
+    <h2>Weekly ratings</h2>
+
+    <div class="grid wide"></div>
+  `;
+
   $("sections").appendChild(section);
-  const grid = section.querySelector(".grid");
-  WEEKLY_METRICS.forEach((name, n) => {
-    const color = COLORS[n % COLORS.length];
-    const yi = findCol(name);
+
+  const grid = section.querySelector(
+    ".grid"
+  );
+
+  WEEKLY_METRICS.forEach((name, index) => {
+    const color = COLORS[index % COLORS.length];
+
+    const scoreIndex = findCol(name);
+
     const noteName = `${name} count`;
-    const ni = findCol(noteName);
-    const card = document.createElement("div");
+
+    const noteIndex = findCol(noteName);
+
+    const card = document.createElement(
+      "div"
+    );
+
     card.className = "card card-metric";
+
     card.style.borderLeftColor = color;
+
     grid.appendChild(card);
-    if (yi === -1) {
-      card.innerHTML = `<div class="card-head"><span>${esc(name)}</span></div>
-        <div class="missing">Column "${esc(name)}" not found</div>`;
+
+    if (scoreIndex === -1) {
+      card.innerHTML = `
+        <div class="card-head">
+          <span>${esc(name)}</span>
+        </div>
+
+        <div class="missing">
+          Column "${esc(name)}" not found
+        </div>
+      `;
+
       return;
     }
-    const colName = data.columns[yi].name;
-    card.innerHTML = `<div class="card-head"><span>${esc(colName)}</span></div>
-      <div class="chart-box"><canvas></canvas></div>
-      ${notesHtml(rows, yi, ni, noteName)}`;
-    instances.push(new Chart(card.querySelector("canvas"), lineConfig(colName, rows, yi, color)));
+
+    const columnName =
+      data.columns[scoreIndex].name;
+
+    card.innerHTML = `
+      <div class="card-head">
+        <span>${esc(columnName)}</span>
+      </div>
+
+      <div class="chart-box">
+        <canvas></canvas>
+      </div>
+
+      ${notesHtml(
+        rows,
+        scoreIndex,
+        noteIndex,
+        noteName
+      )}
+    `;
+
+    addChart(
+      card.querySelector("canvas"),
+
+      lineConfig(
+        columnName,
+        rows,
+        scoreIndex,
+        color
+      )
+    );
   });
 }
-// ---------- Monthly: latest review block ----------
-function skillList(title, items, kind, emptyText) {
+
+/* ---------- Monthly latest review ---------- */
+
+function skillList(
+  title,
+  items,
+  kind,
+  emptyText
+) {
   const body = items.length
-    ? items.map((s) => {
-        const val = kind === "diff"
-          ? `<span class="${s.diff > 0 ? "pos" : "neg"}">${s.diff > 0 ? "+" : ""}${fmt(s.diff)}</span>
-             <span class="muted">${fmt(s.before)} → ${fmt(s.now)}</span>`
-          : `<b>${fmt(s.now)}</b>`;
-        return `<li><span>${esc(s.name)}</span><span class="val">${val}</span></li>`;
-      }).join("")
-    : `<li class="muted">${esc(emptyText)}</li>`;
-  return `<div><h3>${esc(title)}</h3><ul class="skill-list">${body}</ul></div>`;
+    ? items.map((skill) => {
+      const value = kind === "diff"
+        ? `
+          <span class="${skill.diff > 0 ? "pos" : "neg"}">
+            ${skill.diff > 0 ? "+" : ""}${fmt(skill.diff)}
+          </span>
+
+          <span class="muted">
+            ${fmt(skill.before)} → ${fmt(skill.now)}
+          </span>
+        `
+        : `<b>${fmt(skill.now)}</b>`;
+
+      return `
+        <li>
+          <span>${esc(skill.name)}</span>
+
+          <span class="val">
+            ${value}
+          </span>
+        </li>
+      `;
+    }).join("")
+    : `
+      <li class="muted">
+        ${esc(emptyText)}
+      </li>
+    `;
+
+  return `
+    <div>
+      <h3>${esc(title)}</h3>
+
+      <ul class="skill-list">
+        ${body}
+      </ul>
+    </div>
+  `;
 }
+
 function renderLatest(rows) {
   const box = $("latest");
-  box.innerHTML = "";
+
+  box.replaceChildren();
+
   box.hidden = source !== "monthly";
-  if (source !== "monthly") return;
-  const secCols = MONTHLY_SECTIONS.map((s) => ({
-    title: s.title,
-    idx: s.cols.map(findCol).filter((i) => i !== -1),
-  }));
-  const allCols = secCols.flatMap((s) => s.idx);
-  const reviews = reviewSeries(rows, allCols);
-  if (!reviews.length) {
-    box.innerHTML = `<section class="category"><h2>Latest review</h2>
-      <div class="grid"><div class="card missing">No reviews found for this filter</div></div></section>`;
+
+  if (source !== "monthly") {
     return;
   }
-  const latest = reviews[reviews.length - 1];
-  const prev = reviews.length > 1 ? reviews[reviews.length - 2] : null;
-  const ev = findCol("Event"), vid = findCol("Video analysis?");
-  const describe = (x) =>
-    [x.date, ev === -1 ? null : x.r[ev], vid === -1 ? null : x.r[vid]].filter(Boolean).join(" · ");
-  const skills = allCols.map((i) => ({
-    name: data.columns[i].name,
-    now: toNum(latest.r[i]),
-    before: prev ? toNum(prev.r[i]) : null,
-  }));
-  const rated = skills.filter((s) => s.now != null);
-  const strongest = [...rated].sort((a, b) => b.now - a.now).slice(0, 3);
-  const weakest = [...rated].sort((a, b) => a.now - b.now).slice(0, 3);
-  const changed = rated.filter((s) => s.before != null).map((s) => ({ ...s, diff: s.now - s.before }));
-  const improved = changed.filter((s) => s.diff > 0).sort((a, b) => b.diff - a.diff).slice(0, 3);
-  const declined = changed.filter((s) => s.diff < 0).sort((a, b) => a.diff - b.diff).slice(0, 3);
-  const noPrev = "No previous review to compare";
-  box.innerHTML = `<section class="category">
-    <h2>Latest review</h2>
-    <div class="grid latest-grid">
-      <div class="card">
-        <div class="card-head"><span>Section averages</span></div>
-        <div class="card-sub">Latest: ${esc(describe(latest))}${prev ? ` · Previous: ${esc(describe(prev))}` : ""}</div>
-        <div class="chart-box radar-box"><canvas></canvas></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><span>Skills</span></div>
-        <div class="lists">
-          ${skillList("▲ Most improved", improved, "diff", prev ? "Nothing improved" : noPrev)}
-          ${skillList("▼ Most declined", declined, "diff", prev ? "Nothing declined" : noPrev)}
-          ${skillList("💪 Strongest", strongest, "value", "No ratings")}
-          ${skillList("🎯 Weakest", weakest, "value", "No ratings")}
+
+  const sections = MONTHLY_SECTIONS.map(
+    (section) => ({
+      title: section.title,
+
+      indexes: section.cols
+        .map(findCol)
+        .filter((index) => index !== -1),
+    })
+  );
+
+  const allColumns = sections.flatMap(
+    (section) => section.indexes
+  );
+
+  const reviews = reviewSeries(
+    rows,
+    allColumns
+  );
+
+  if (!reviews.length) {
+    box.innerHTML = `
+      <section class="category">
+        <h2>Latest review</h2>
+
+        <div class="grid">
+          <div class="card missing">
+            No reviews found for this filter
+          </div>
         </div>
+      </section>
+    `;
+
+    return;
+  }
+
+  const latest = reviews.at(-1);
+
+  const previous = reviews.at(-2) ?? null;
+
+  const eventIndex = findCol("Event");
+
+  const videoIndex = findCol("Video analysis?");
+
+  const describe = (review) => [
+    review.date,
+
+    eventIndex === -1
+      ? null
+      : review.r[eventIndex],
+
+    videoIndex === -1
+      ? null
+      : review.r[videoIndex],
+  ].filter(Boolean).join(" · ");
+
+  const skills = allColumns.map(
+    (index) => ({
+      name: data.columns[index].name,
+
+      now: toNum(latest.r[index]),
+
+      before: previous
+        ? toNum(previous.r[index])
+        : null,
+    })
+  );
+
+  const rated = skills.filter(
+    (skill) => skill.now != null
+  );
+
+  const strongest = [...rated]
+    .sort((a, b) => b.now - a.now)
+    .slice(0, 3);
+
+  const weakest = [...rated]
+    .sort((a, b) => a.now - b.now)
+    .slice(0, 3);
+
+  const changed = rated
+    .filter((skill) => skill.before != null)
+    .map((skill) => ({
+      ...skill,
+
+      diff: skill.now - skill.before,
+    }));
+
+  const improved = changed
+    .filter((skill) => skill.diff > 0)
+    .sort((a, b) => b.diff - a.diff)
+    .slice(0, 3);
+
+  const declined = changed
+    .filter((skill) => skill.diff < 0)
+    .sort((a, b) => a.diff - b.diff)
+    .slice(0, 3);
+
+  const noPrevious =
+    "No previous review to compare";
+
+  box.innerHTML = `
+    <section class="category">
+
+      <h2>Latest review</h2>
+
+      <div class="grid latest-grid">
+
+        <div class="card">
+
+          <div class="card-head">
+            <span>Section averages</span>
+          </div>
+
+          <div class="card-sub">
+            Latest: ${esc(describe(latest))}
+
+            ${
+              previous
+                ? ` · Previous: ${esc(describe(previous))}`
+                : ""
+            }
+          </div>
+
+          <div class="chart-box radar-box">
+            <canvas></canvas>
+          </div>
+
+        </div>
+
+        <div class="card">
+
+          <div class="card-head">
+            <span>Skills</span>
+          </div>
+
+          <div class="lists">
+
+            ${skillList(
+              "▲ Most improved",
+              improved,
+              "diff",
+              previous
+                ? "Nothing improved"
+                : noPrevious
+            )}
+
+            ${skillList(
+              "▼ Most declined",
+              declined,
+              "diff",
+              previous
+                ? "Nothing declined"
+                : noPrevious
+            )}
+
+            ${skillList(
+              "💪 Strongest",
+              strongest,
+              "value",
+              "No ratings"
+            )}
+
+            ${skillList(
+              "🎯 Weakest",
+              weakest,
+              "value",
+              "No ratings"
+            )}
+
+          </div>
+
+        </div>
+
       </div>
-    </div>
-  </section>`;
-  const toVal = (v) => (Number.isFinite(v) ? v : null);
-  const datasets = [{
-    label: `Latest${latest.date ? ` (${latest.date})` : ""}`,
-    data: secCols.map((s) => toVal(rowMean(latest.r, s.idx))),
-    borderColor: COLORS[0],
-    backgroundColor: COLORS[0] + "33",
-    pointRadius: 3,
-    spanGaps: true,
-  }];
-  if (prev) {
-    datasets.push({
-      label: `Previous${prev.date ? ` (${prev.date})` : ""}`,
-      data: secCols.map((s) => toVal(rowMean(prev.r, s.idx))),
-      borderColor: COLORS[1],
-      backgroundColor: COLORS[1] + "22",
-      borderDash: [5, 4],
+
+    </section>
+  `;
+
+  const datasets = [
+    {
+      label: latest.date
+        ? `Latest (${latest.date})`
+        : "Latest",
+
+      data: sections.map(
+        (section) =>
+          rowMean(latest.r, section.indexes)
+      ),
+
+      borderColor: COLORS[0],
+
+      backgroundColor: COLORS[0] + "33",
+
       pointRadius: 3,
+
+      spanGaps: true,
+    },
+  ];
+
+  if (previous) {
+    datasets.push({
+      label: previous.date
+        ? `Previous (${previous.date})`
+        : "Previous",
+
+      data: sections.map(
+        (section) =>
+          rowMean(previous.r, section.indexes)
+      ),
+
+      borderColor: COLORS[1],
+
+      backgroundColor: COLORS[1] + "22",
+
+      borderDash: [5, 4],
+
+      pointRadius: 3,
+
       spanGaps: true,
     });
   }
-  instances.push(new Chart(box.querySelector("canvas"), {
-    type: "radar",
-    data: { labels: secCols.map((s) => s.title), datasets },
-    options: {
-      maintainAspectRatio: false,
-      scales: { r: { min: 0, max: 5, ticks: { stepSize: 1 } } },
-      plugins: {
-        legend: { position: "bottom" },
-        tooltip: { callbacks: { label: (ctx) => `${ctx.dataset.label}: ${fmt(ctx.parsed.r)}` } },
+
+  addChart(
+    box.querySelector("canvas"),
+
+    {
+      type: "radar",
+
+      data: {
+        labels: sections.map(
+          (section) => section.title
+        ),
+
+        datasets,
       },
-    },
-  }));
-}
-// ---------- Monthly: sections with average chart + foldable per-column charts ----------
-// Which sections are expanded (remembered across reloads)
-const openSections = new Set(JSON.parse(localStorage.getItem("openSections") || "[]"));
-const saveOpen = () => localStorage.setItem("openSections", JSON.stringify([...openSections]));
-function renderSections(rows) {
-  const root = $("sections");
-  MONTHLY_SECTIONS.forEach((sec, s) => {
-    const color = COLORS[s % COLORS.length];
-    const found = sec.cols.map(findCol).filter((i) => i !== -1);
-    const label = `Average · ${sec.title}`;
-    const key = `${source}:${sec.title}`;
-    const section = document.createElement("section");
-    section.className = "category";
-    section.innerHTML = `<h2>${esc(sec.title)}</h2>
-      <div class="grid">
-        <div class="card card-avg" style="border-left-color:${color}">
-          <div class="card-head"><span>${esc(label)}</span><button class="toggle"></button></div>
-          ${found.length
-            ? `<div class="chart-box"><canvas></canvas></div>`
-            : `<div class="missing">None of this section's columns were found in this sheet</div>`}
-        </div>
-      </div>
-      <div class="grid details"></div>`;
-    root.appendChild(section);
-    if (found.length) {
-      instances.push(new Chart(section.querySelector("canvas"),
-        lineConfig(label, rows, found, color, true)));
+
+      options: {
+        maintainAspectRatio: false,
+
+        scales: {
+          r: {
+            min: 0,
+
+            max: 5,
+
+            ticks: {
+              stepSize: 1,
+            },
+          },
+        },
+
+        plugins: {
+          legend: {
+            position: "bottom",
+          },
+
+          tooltip: {
+            callbacks: {
+              label: (context) =>
+                `${context.dataset.label}: ${fmt(context.parsed.r)}`,
+            },
+          },
+        },
+      },
     }
-    // --- Fold / unfold the per-column graphs ---
-    const btn = section.querySelector(".toggle");
-    const details = section.querySelector(".details");
-    const update = () => {
-      const open = openSections.has(key);
-      details.hidden = !open;
-      btn.textContent = open ? "Hide graphs ▴" : `Show ${sec.cols.length} graphs ▾`;
-      // Charts are only built the first time the section is opened
-      if (open && !details.childElementCount) renderColumnCharts(sec, details, rows, color);
-    };
-    btn.onclick = () => {
-      if (openSections.has(key)) openSections.delete(key);
-      else openSections.add(key);
-      saveOpen();
-      update();
-    };
-    update();
-  });
+  );
 }
-function renderColumnCharts(sec, grid, rows, color) {
-  for (const name of sec.cols) {
-    const yi = findCol(name);
-    const card = document.createElement("div");
-    card.className = "card";
-    grid.appendChild(card);
-    if (yi === -1) {
-      card.innerHTML = `<div class="card-head"><span>${esc(name)}</span></div>
-        <div class="missing">Column "${esc(name)}" not found in this sheet</div>`;
-      continue;
-    }
-    const colName = data.columns[yi].name;
-    card.innerHTML = `<div class="card-head"><span>${esc(colName)}</span></div>
-      <div class="chart-box"><canvas></canvas></div>`;
-    instances.push(new Chart(card.querySelector("canvas"), lineConfig(colName, rows, yi, color)));
+
+/* ---------- Monthly expandable graphs ---------- */
+
+function loadOpenSections() {
+  try {
+    const value = JSON.parse(
+      localStorage.getItem(
+        "openSections"
+      ) || "[]"
+    );
+
+    return new Set(
+      Array.isArray(value)
+        ? value
+        : []
+    );
+  } catch {
+    return new Set();
   }
 }
-// ---------- Draw everything ----------
+
+const openSections = loadOpenSections();
+
+function saveOpenSections() {
+  try {
+    localStorage.setItem(
+      "openSections",
+      JSON.stringify([...openSections])
+    );
+  } catch {
+    // Continue without persisting the expanded sections.
+  }
+}
+
+function renderSections(rows) {
+  const root = $("sections");
+
+  MONTHLY_SECTIONS.forEach(
+    (sectionDefinition, sectionIndex) => {
+      const color =
+        COLORS[sectionIndex % COLORS.length];
+
+      const found = sectionDefinition.cols
+        .map(findCol)
+        .filter((index) => index !== -1);
+
+      const label =
+        `Average · ${sectionDefinition.title}`;
+
+      const key =
+        `${source}:${sectionDefinition.title}`;
+
+      const section =
+        document.createElement("section");
+
+      section.className = "category";
+
+      section.innerHTML = `
+        <h2>
+          ${esc(sectionDefinition.title)}
+        </h2>
+
+        <div class="grid">
+
+          <div
+            class="card card-avg"
+            style="border-left-color:${color}"
+          >
+
+            <div class="card-head">
+              <span>${esc(label)}</span>
+
+              <button
+                type="button"
+                class="toggle"
+              ></button>
+            </div>
+
+            ${
+              found.length
+                ? `
+                  <div class="chart-box">
+                    <canvas></canvas>
+                  </div>
+                `
+                : `
+                  <div class="missing">
+                    None of this section's columns were found.
+                  </div>
+                `
+            }
+
+          </div>
+
+        </div>
+
+        <div class="grid details"></div>
+      `;
+
+      root.appendChild(section);
+
+      if (found.length) {
+        addChart(
+          section.querySelector("canvas"),
+
+          lineConfig(
+            label,
+            rows,
+            found,
+            color,
+            true
+          )
+        );
+      }
+
+      const button =
+        section.querySelector(".toggle");
+
+      const details =
+        section.querySelector(".details");
+
+      function update() {
+        const open = openSections.has(key);
+
+        details.hidden = !open;
+
+        button.textContent = open
+          ? "Hide graphs ▴"
+          : `Show ${sectionDefinition.cols.length} graphs ▾`;
+
+        button.setAttribute(
+          "aria-expanded",
+          String(open)
+        );
+
+        if (open && !details.childElementCount) {
+          renderColumnCharts(
+            sectionDefinition,
+            details,
+            rows,
+            color
+          );
+        }
+      }
+
+      button.onclick = () => {
+        if (openSections.has(key)) {
+          openSections.delete(key);
+        } else {
+          openSections.add(key);
+        }
+
+        saveOpenSections();
+
+        update();
+      };
+
+      update();
+    }
+  );
+}
+
+function renderColumnCharts(
+  section,
+  grid,
+  rows,
+  color
+) {
+  for (const name of section.cols) {
+    const index = findCol(name);
+
+    const card = document.createElement(
+      "div"
+    );
+
+    card.className = "card";
+
+    grid.appendChild(card);
+
+    if (index === -1) {
+      card.innerHTML = `
+        <div class="card-head">
+          <span>${esc(name)}</span>
+        </div>
+
+        <div class="missing">
+          Column "${esc(name)}" not found in this sheet
+        </div>
+      `;
+
+      continue;
+    }
+
+    const columnName =
+      data.columns[index].name;
+
+    card.innerHTML = `
+      <div class="card-head">
+        <span>${esc(columnName)}</span>
+      </div>
+
+      <div class="chart-box">
+        <canvas></canvas>
+      </div>
+    `;
+
+    addChart(
+      card.querySelector("canvas"),
+
+      lineConfig(
+        columnName,
+        rows,
+        index,
+        color
+      )
+    );
+  }
+}
+
+/* ---------- Data table ---------- */
+
+function renderTable(rows) {
+  const columns = data.columns;
+
+  const header = columns.map(
+    (column) => `
+      <th>${esc(column.name)}</th>
+    `
+  ).join("");
+
+  const body = rows
+    .slice(0, 200)
+    .map((row) => {
+      const cells = row.map(
+        (value, index) => {
+          if (columns[index].type === "number") {
+            return `
+              <td class="num">
+                ${value == null ? "" : fmt(value)}
+              </td>
+            `;
+          }
+
+          return `
+            <td>${esc(value)}</td>
+          `;
+        }
+      ).join("");
+
+      return `<tr>${cells}</tr>`;
+    })
+    .join("");
+
+  $("dataTable").innerHTML = `
+    <thead>
+      <tr>${header}</tr>
+    </thead>
+
+    <tbody>${body}</tbody>
+  `;
+
+  $("tableNote").textContent =
+    rows.length > 200
+      ? `Showing first 200 of ${rows.length} rows`
+      : "";
+}
+
+/* ---------- Render dashboard ---------- */
+
 function render() {
-  instances.forEach((c) => c.destroy());
-  instances = [];
+  destroyCharts();
+
   const rows = filteredRows();
+
   renderKpis(rows);
+
   renderLatest(rows);
-  $("sections").innerHTML = "";
-  if (source === "weekly") renderWeekly(rows);
-  else renderSections(rows);
+
+  $("sections").replaceChildren();
+
+  if (source === "weekly") {
+    renderWeekly(rows);
+  } else {
+    renderSections(rows);
+  }
+
   renderTable(rows);
 }
-function renderTable(rows) {
-  const cols = data.columns;
-  $("dataTable").innerHTML =
-    `<thead><tr>${cols.map((c) => `<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>` +
-    rows.slice(0, 200).map((r) =>
-      `<tr>${r.map((v, i) => cols[i].type === "number"
-        ? `<td class="num">${v == null ? "" : fmt(v)}</td>`
-        : `<td>${esc(v)}</td>`).join("")}</tr>`).join("") +
-    "</tbody>";
-  $("tableNote").textContent = rows.length > 200 ? `Showing first 200 of ${rows.length} rows` : "";
-}
+
+/* ---------- Initialize ---------- */
+
 switchSource().catch(showError);

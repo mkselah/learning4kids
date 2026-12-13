@@ -1,278 +1,1078 @@
+/**
+ * Learning4Kids
+ * Phase 2B, 2C and 2D.
+ */
+
 import http from "node:http";
-import { readFile } from "node:fs/promises";
-import { timingSafeEqual } from "node:crypto";
+
 import {
-  loadFirstTab, parseSheetId, appendRow, loadTabIfExists, upsertRow,
+  readFile,
+} from "node:fs/promises";
+
+import {
+  timingSafeEqual,
+} from "node:crypto";
+
+import {
+  loadFirstTab,
+  parseSheetId,
+  appendRow,
+  loadTabIfExists,
+  upsertRow,
 } from "./lib/sheets.js";
-import { analyzeSession } from "./lib/analysis.js";
-const PORT = process.env.PORT || 3000;
-const HOST = process.env.HOST || "127.0.0.1";
-const PASSWORD = process.env.APP_PASSWORD || "";
-const LOG_TAB = process.env.LOG_TAB || "Skill log";
-const ANALYSIS_TAB = process.env.ANALYSIS_TAB || "Notes analysis";
-// One spreadsheet per form. The first tab of each is loaded automatically.
-const SOURCES = {
-  weekly: parseSheetId(process.env.WEEKLY_SHEET_ID),
-  monthly: parseSheetId(process.env.MONTHLY_SHEET_ID),
-};
+
+import {
+  analyzeSession,
+} from "./lib/analysis.js";
+
+import {
+  SESSION_TAB,
+  SESSION_OBSERVATION_TAB,
+} from "./lib/session-schema.js";
+
+import {
+  sessionService,
+} from "./lib/session-service.js";
+
+import {
+  SESSION_ANALYSIS_TAB,
+  getSessionAnalysis,
+  generateSessionAnalysis,
+} from "./lib/session-analysis.js";
+
+import {
+  isValidSkillSource,
+  resolveSkill,
+} from "./shared/skills.js";
+
+import {
+  LOG_HEADER,
+  prepareObservation,
+  createObservationRow,
+  observationSummary,
+  isValidSessionDate,
+  asSheetText,
+} from "./shared/observation.js";
+
+import {
+  groupHistoricalSessions,
+} from "./shared/session.js";
+
+/* ---------- Configuration ---------- */
+
+const PORT = Number(
+  process.env.PORT || 3000
+);
+
+const HOST =
+  process.env.HOST || "127.0.0.1";
+
+const PASSWORD =
+  process.env.APP_PASSWORD || "";
+
+const LOG_TAB =
+  process.env.LOG_TAB || "Skill log";
+
+const ANALYSIS_TAB =
+  process.env.ANALYSIS_TAB ||
+  "Notes analysis";
+
+const MAX_BODY_BYTES = 2_000_000;
+
+const SOURCES = Object.freeze({
+  weekly: parseSheetId(
+    process.env.WEEKLY_SHEET_ID
+  ),
+
+  monthly: parseSheetId(
+    process.env.MONTHLY_SHEET_ID
+  ),
+});
+
 if (!SOURCES.weekly && !SOURCES.monthly) {
   console.error(
-    "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID (put them in .env or Render environment variables)."
+    "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
   );
+
   process.exit(1);
 }
-for (const [name, id] of Object.entries(SOURCES)) {
-  if (!id) console.warn(`Warning: ${name.toUpperCase()}_SHEET_ID is not set – the ${name} view will not work.`);
+
+for (const [source, id] of Object.entries(SOURCES)) {
+  if (!id) {
+    console.warn(
+      `Warning: ${source.toUpperCase()}_SHEET_ID is not configured.`
+    );
+  }
 }
+
 if (!process.env.ANTHROPIC_API_KEY) {
-  console.warn("Warning: ANTHROPIC_API_KEY is not set – the notes analysis page will not work.");
+  console.warn(
+    "Warning: ANTHROPIC_API_KEY is not configured."
+  );
 }
+
 if (HOST !== "127.0.0.1" && !PASSWORD) {
-  console.error("Refusing to start: APP_PASSWORD must be set when the server is public.");
+  console.error(
+    "APP_PASSWORD is required when listening outside localhost."
+  );
+
   process.exit(1);
 }
+
+/* ---------- Authentication ---------- */
+
 function authorized(req) {
-  if (!PASSWORD) return true;
-  const given = Buffer.from(String(req.headers["x-app-password"] || ""));
-  const want = Buffer.from(PASSWORD);
-  return given.length === want.length && timingSafeEqual(given, want);
+  if (!PASSWORD) {
+    return true;
+  }
+
+  const given = Buffer.from(
+    String(
+      req.headers["x-app-password"] || ""
+    )
+  );
+
+  const expected = Buffer.from(
+    PASSWORD
+  );
+
+  return (
+    given.length === expected.length &&
+    timingSafeEqual(given, expected)
+  );
 }
+
 function httpError(status, message) {
-  const e = new Error(message);
-  e.status = status;
-  return e;
+  const error = new Error(message);
+
+  error.status = status;
+
+  return error;
 }
+
 function sheetFor(source) {
-  if (!Object.hasOwn(SOURCES, source)) throw httpError(400, `Unknown source "${source}"`);
+  if (!isValidSkillSource(source)) {
+    throw httpError(
+      400,
+      "Unknown assessment source."
+    );
+  }
+
   const id = SOURCES[source];
-  if (!id) throw httpError(500, `${source.toUpperCase()}_SHEET_ID is not set on the server`);
+
+  if (!id) {
+    throw httpError(
+      500,
+      `${source.toUpperCase()}_SHEET_ID is not configured.`
+    );
+  }
+
   return id;
 }
-// ---------- Guide log (one row per saved counter) ----------
-const LOG_HEADER = [
-  "Saved at", "Session date", "Type", "Section", "Skill",
-  "Actions", "Points", "Max points", "Percentage", "Score",
-  "Average (0–3)", "Variation (SD)", "0s", "1s", "2s", "3s", "Taps", "Notes",
-];
-// Monthly: percentage → 1–5 (first row where pct >= from)
-const MONTHLY_SCALE = [[80, 5], [60, 4], [40, 3], [20, 2], [0, 1]];
-const round = (n, d) => Math.round(n * 10 ** d) / 10 ** d;
-// Text is prefixed with ' so Sheets keeps it as plain text
-// (no formulas, and "3,2" is not turned into a number)
-const asText = (v, max) => {
-  const s = String(v ?? "").trim().slice(0, max);
-  return s ? "'" + s : "";
-};
-async function saveEntry({ source, sessionDate, type, section, skill, taps, notes, savedAt }) {
-  const id = sheetFor(source);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(sessionDate || ""))) {
-    throw httpError(400, "Session date is missing or invalid");
-  }
-  if (!String(skill || "").trim()) throw httpError(400, "Skill is missing");
-  if (
-    !Array.isArray(taps) || !taps.length || taps.length > 2000 ||
-    !taps.every((p) => Number.isInteger(p) && p >= 0 && p <= 3)
-  ) {
-    throw httpError(400, "Invalid counter data");
-  }
-  const n = taps.length;
-  const points = taps.reduce((a, b) => a + b, 0);
-  const max = n * 3;
-  const pct = (points * 100) / max;
-  const avg = points / n;
-  const sd = Math.sqrt(taps.reduce((a, p) => a + (p - avg) ** 2, 0) / n);
-  const counts = [0, 1, 2, 3].map((v) => taps.filter((p) => p === v).length);
-  const score = source === "monthly"
-    ? MONTHLY_SCALE.find(([from]) => pct >= from)[1]
-    : round(avg, 2);
-  const stamp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(String(savedAt || ""))
-    ? savedAt
-    : new Date().toISOString().slice(0, 16).replace("T", " ");
-  const row = [
-    stamp, sessionDate, asText(type, 40), asText(section, 100), asText(skill, 200),
-    n, points, max, round(pct, 1), score,
-    round(avg, 2), round(sd, 2), ...counts,
-    asText(taps.join(" "), 5000), asText(notes, 5000),
-  ];
-  await appendRow(id, LOG_TAB, LOG_HEADER, row);
-  const summary = `${n} actions · ${Math.round(pct)}% · ` +
-    (source === "monthly" ? `score ${score}` : `avg ${round(avg, 2)}`);
-  return { ok: true, tab: LOG_TAB, summary };
+
+/* ---------- Existing skill guide ---------- */
+
+async function saveEntry(body) {
+  const observation = prepareObservation(
+    body
+  );
+
+  const sheetId = sheetFor(
+    observation.source
+  );
+
+  await appendRow(
+    sheetId,
+
+    LOG_TAB,
+
+    LOG_HEADER,
+
+    createObservationRow(observation)
+  );
+
+  return {
+    ok: true,
+
+    tab: LOG_TAB,
+
+    skillId: observation.skillId,
+
+    skill: observation.skill.name,
+
+    source: observation.source,
+
+    notesOnly: observation.notesOnly,
+
+    summary: observationSummary(
+      observation
+    ),
+
+    statistics: observation.statistics,
+
+    score: observation.score,
+  };
 }
-// ---------- Notes analysis (one row per session date) ----------
-const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/* ---------- Historical data ---------- */
+
 const ANALYSIS_HEADER = [
-  "Session date", "Analyzed at", "Entries analyzed", "Summary",
-  "Strengths", "Weaknesses", "Main focus", "Secondary focus", "Data (JSON)",
+  "Session date",
+  "Analyzed at",
+  "Entries analyzed",
+  "Summary",
+  "Strengths",
+  "Weaknesses",
+  "Main focus",
+  "Secondary focus",
+  "Data (JSON)",
 ];
-const colIndex = (columns, name) =>
-  columns.findIndex((c) => c.name.trim().toLowerCase() === name.toLowerCase());
-// "2025-01-05…" or "1/5/2025…" → "2025-01-05" ("" if not a date)
-function dayOf(v) {
-  const s = String(v ?? "").trim();
-  let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return m[0];
-  m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  return m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : "";
+
+function colIndex(columns, name) {
+  return columns.findIndex(
+    (column) =>
+      column.name.trim().toLowerCase() ===
+      name.toLowerCase()
+  );
 }
-// All rows of the skill log: { date, section, skill, notes }
-async function logEntries(source) {
-  const d = await loadTabIfExists(sheetFor(source), LOG_TAB);
-  if (!d || !d.rows.length) return [];
-  const iDate = colIndex(d.columns, "Session date");
-  const iSection = colIndex(d.columns, "Section");
-  const iSkill = colIndex(d.columns, "Skill");
-  const iNotes = colIndex(d.columns, "Notes");
-  if ([iDate, iSection, iSkill, iNotes].includes(-1)) {
-    throw httpError(500, `Tab "${LOG_TAB}" needs the columns: Session date, Section, Skill, Notes`);
+
+function dayOf(value) {
+  const text = String(
+    value ?? ""
+  ).trim();
+
+  let match = text.match(
+    /^(\d{4})-(\d{2})-(\d{2})/
+  );
+
+  if (match) {
+    return match[0];
   }
-  return d.rows
-    .map((r) => ({
-      date: dayOf(r[iDate]),
-      section: String(r[iSection] ?? "").trim(),
-      skill: String(r[iSkill] ?? "").trim(),
-      notes: String(r[iNotes] ?? "").trim(),
-    }))
-    .filter((e) => e.date);
+
+  match = text.match(
+    /^(\d{1,2})\/(\d{1,2})\/(\d{4})/
+  );
+
+  if (!match) {
+    return "";
+  }
+
+  return (
+    `${match[3]}-` +
+    `${match[1].padStart(2, "0")}-` +
+    `${match[2].padStart(2, "0")}`
+  );
 }
-// Saved analyses: Map "YYYY-MM-DD" -> { analysis, analyzedAt, entryCount }
+
+function checkDate(date) {
+  if (!isValidSessionDate(date)) {
+    throw httpError(
+      400,
+      "Session date is missing or invalid."
+    );
+  }
+}
+
+async function logEntries(source) {
+  const data = await loadTabIfExists(
+    sheetFor(source),
+
+    LOG_TAB
+  );
+
+  if (!data?.rows?.length) {
+    return [];
+  }
+
+  const indexes = {};
+
+  for (const name of [
+    "Session date",
+    "Saved at",
+    "Type",
+    "Section",
+    "Skill",
+    "Notes",
+    "Actions",
+    "Points",
+    "Percentage",
+    "Score",
+    "Taps",
+  ]) {
+    indexes[name] = colIndex(
+      data.columns,
+      name
+    );
+  }
+
+  for (const name of [
+    "Session date",
+    "Section",
+    "Skill",
+    "Notes",
+  ]) {
+    if (indexes[name] === -1) {
+      throw httpError(
+        500,
+        `Missing "${name}" in "${LOG_TAB}".`
+      );
+    }
+  }
+
+  return data.rows
+    .map((row) => {
+      const value = (name) =>
+        indexes[name] === -1
+          ? null
+          : row[indexes[name]];
+
+      const section = String(
+        value("Section") ?? ""
+      ).trim();
+
+      const skill = String(
+        value("Skill") ?? ""
+      ).trim();
+
+      const definition = resolveSkill({
+        source,
+
+        section: section || undefined,
+
+        skill,
+      });
+
+      return {
+        date: dayOf(
+          value("Session date")
+        ),
+
+        savedAt: value("Saved at"),
+
+        type: value("Type"),
+
+        source,
+
+        section,
+
+        skill,
+
+        skillId: definition?.id ?? null,
+
+        notes: String(
+          value("Notes") ?? ""
+        ).trim(),
+
+        actions: value("Actions"),
+
+        points: value("Points"),
+
+        percentage: value("Percentage"),
+
+        score: value("Score"),
+
+        taps: value("Taps"),
+      };
+    })
+    .filter(
+      (entry) =>
+        isValidSessionDate(entry.date)
+    );
+}
+
 async function loadAnalyses(source) {
   const map = new Map();
-  const d = await loadTabIfExists(sheetFor(source), ANALYSIS_TAB);
-  if (!d) return map;
-  const iDate = colIndex(d.columns, "Session date");
-  const iData = colIndex(d.columns, "Data (JSON)");
-  if (iDate === -1 || iData === -1) return map;
-  for (const r of d.rows) {
-    const day = dayOf(r[iDate]);
-    if (!day || !r[iData]) continue;
-    try { map.set(day, JSON.parse(r[iData])); } catch { /* ignore broken row */ }
+
+  const data = await loadTabIfExists(
+    sheetFor(source),
+
+    ANALYSIS_TAB
+  );
+
+  if (!data) {
+    return map;
   }
+
+  const iDate = colIndex(
+    data.columns,
+    "Session date"
+  );
+
+  const iData = colIndex(
+    data.columns,
+    "Data (JSON)"
+  );
+
+  if (iDate === -1 || iData === -1) {
+    return map;
+  }
+
+  for (const row of data.rows) {
+    const day = dayOf(row[iDate]);
+
+    if (!day || !row[iData]) {
+      continue;
+    }
+
+    try {
+      map.set(
+        day,
+
+        JSON.parse(row[iData])
+      );
+    } catch {
+      // Preserve malformed historical records.
+    }
+  }
+
   return map;
 }
-function checkDate(date) {
-  if (!ISO_DAY.test(String(date || ""))) throw httpError(400, "Session date is missing or invalid");
-}
-// Dates that exist in the skill log
+
+/* ---------- Existing analysis page ---------- */
+
 async function listSessions({ source }) {
-  const [entries, analyses] = await Promise.all([logEntries(source), loadAnalyses(source)]);
-  const byDate = new Map();
-  for (const e of entries) {
-    if (!byDate.has(e.date)) byDate.set(e.date, { date: e.date, entries: 0, withNotes: 0 });
-    const s = byDate.get(e.date);
-    s.entries++;
-    if (e.notes) s.withNotes++;
-  }
-  const sessions = [...byDate.values()]
-    .sort((a, b) => (a.date < b.date ? 1 : -1)) // newest first
-    .map((s) => {
-      const saved = analyses.get(s.date);
-      return { ...s, analyzed: !!saved, stale: !!saved && saved.entryCount !== s.entries };
-    });
-  return { sessions };
+  const [entries, analyses] =
+    await Promise.all([
+      logEntries(source),
+
+      loadAnalyses(source),
+    ]);
+
+  const groups = groupHistoricalSessions(
+    entries,
+    source
+  );
+
+  return {
+    sessions: groups.map((group) => {
+      const saved = analyses.get(
+        group.date
+      );
+
+      return {
+        date: group.date,
+
+        entries: group.totalObservations,
+
+        withNotes: group.withNotes,
+
+        analyzed: Boolean(saved),
+
+        stale:
+          Boolean(saved) &&
+          saved.entryCount !==
+            group.totalObservations,
+      };
+    }),
+  };
 }
-// Saved analysis (if any) + the entries of that date
-async function getAnalysis({ source, date }) {
+
+async function getAnalysis({
+  source,
+  date,
+}) {
   checkDate(date);
-  const [entries, analyses] = await Promise.all([logEntries(source), loadAnalyses(source)]);
-  const todays = entries.filter((e) => e.date === date);
-  const saved = analyses.get(date) || null;
+
+  const [entries, analyses] =
+    await Promise.all([
+      logEntries(source),
+
+      loadAnalyses(source),
+    ]);
+
+  const todays = entries.filter(
+    (entry) => entry.date === date
+  );
+
+  const saved =
+    analyses.get(date) ?? null;
+
   return {
     date,
+
     entries: todays,
+
     saved,
-    stale: !!saved && saved.entryCount !== todays.length,
+
+    stale:
+      Boolean(saved) &&
+      saved.entryCount !== todays.length,
   };
 }
-// Runs the AI, saves the result in the analysis tab, returns it
-async function analyze({ source, date }) {
+
+async function analyze({
+  source,
+  date,
+}) {
   checkDate(date);
+
   const id = sheetFor(source);
-  const todays = (await logEntries(source)).filter((e) => e.date === date);
-  if (!todays.length) throw httpError(404, "No skill log entries for this date");
-  if (!todays.some((e) => e.notes)) throw httpError(400, "None of the entries on this date have notes");
-  const analysis = await analyzeSession(date, todays);
+
+  const entries = await logEntries(
+    source
+  );
+
+  const todays = entries.filter(
+    (entry) => entry.date === date
+  );
+
+  if (!todays.length) {
+    throw httpError(
+      404,
+      "No skill log entries for this date."
+    );
+  }
+
+  if (
+    !todays.some(
+      (entry) => entry.notes
+    )
+  ) {
+    throw httpError(
+      400,
+      "No written notes are available."
+    );
+  }
+
+  const analysis = await analyzeSession(
+    date,
+    todays
+  );
+
   const record = {
     analysis,
-    analyzedAt: new Date().toISOString().slice(0, 16).replace("T", " "),
+
+    analyzedAt: new Date()
+      .toISOString()
+      .slice(0, 16)
+      .replace("T", " "),
+
     entryCount: todays.length,
   };
-  const bullets = (list) => list.map((s) => "• " + s).join("\n");
-  const focusText = (f) => `${f.area}\n${f.why}\nTry: ${f.ideas}`;
+
+  const bullets = (items) =>
+    items
+      .map((item) => "• " + item)
+      .join("\n");
+
+  const focusText = (focus) =>
+    `${focus.area}\n` +
+    `${focus.why}\n` +
+    `Try: ${focus.ideas}`;
+
+  const serialized = JSON.stringify(
+    record
+  );
+
+  if (serialized.length > 45000) {
+    throw httpError(
+      500,
+      "Analysis is too large to store safely."
+    );
+  }
+
   const row = [
-    asText(date, 10),
-    asText(record.analyzedAt, 16),
+    asSheetText(date, 10),
+
+    asSheetText(record.analyzedAt, 16),
+
     todays.length,
-    asText(analysis.summary, 5000),
-    asText(bullets(analysis.strengths), 5000),
-    asText(bullets(analysis.weaknesses), 5000),
-    asText(focusText(analysis.main_focus), 5000),
-    asText(focusText(analysis.secondary_focus), 5000),
-    asText(JSON.stringify(record), 45000),
+
+    asSheetText(analysis.summary, 5000),
+
+    asSheetText(
+      bullets(analysis.strengths),
+      5000
+    ),
+
+    asSheetText(
+      bullets(analysis.weaknesses),
+      5000
+    ),
+
+    asSheetText(
+      focusText(analysis.main_focus),
+      5000
+    ),
+
+    asSheetText(
+      focusText(analysis.secondary_focus),
+      5000
+    ),
+
+    asSheetText(serialized, 45000),
   ];
-  await upsertRow(id, ANALYSIS_TAB, ANALYSIS_HEADER, date, row);
-  return { date, entries: todays, saved: record, stale: false, tab: ANALYSIS_TAB };
+
+  await upsertRow(
+    id,
+
+    ANALYSIS_TAB,
+
+    ANALYSIS_HEADER,
+
+    date,
+
+    row
+  );
+
+  return {
+    date,
+
+    entries: todays,
+
+    saved: record,
+
+    stale: false,
+
+    tab: ANALYSIS_TAB,
+  };
 }
-// ---------- Routes ----------
-const STATIC = {
-  "/": ["public/index.html", "text/html; charset=utf-8"],
-  "/app.js": ["public/app.js", "text/javascript; charset=utf-8"],
-  "/style.css": ["public/style.css", "text/css; charset=utf-8"],
-  "/guide": ["public/guide.html", "text/html; charset=utf-8"],
-  "/guide.js": ["public/guide.js", "text/javascript; charset=utf-8"],
-  "/guide.css": ["public/guide.css", "text/css; charset=utf-8"],
-  "/analysis": ["public/analysis.html", "text/html; charset=utf-8"],
-  "/analysis.js": ["public/analysis.js", "text/javascript; charset=utf-8"],
-  "/analysis.css": ["public/analysis.css", "text/css; charset=utf-8"],
-};
-const routes = {
-  "/api/data": ({ source }) => loadFirstTab(sheetFor(source), [LOG_TAB, ANALYSIS_TAB]),
-  "/api/save": (body) => saveEntry(body),
-  "/api/sessions": (body) => listSessions(body),
-  "/api/analysis": (body) => getAnalysis(body),
-  "/api/analyze": (body) => analyze(body),
-};
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let data = "";
-    req.on("data", (c) => {
-      data += c;
-      if (data.length > 1e6) {
-        reject(httpError(413, "Request too large"));
-        req.destroy();
+
+/* ---------- Phase 2 historical sessions ---------- */
+
+async function historicalSessions() {
+  const configuredSources =
+    Object.keys(SOURCES).filter(
+      (source) => SOURCES[source]
+    );
+
+  const results = await Promise.all(
+    configuredSources.map(
+      async (source) => {
+        const entries = await logEntries(
+          source
+        );
+
+        return groupHistoricalSessions(
+          entries,
+          source
+        ).map((group) => ({
+          sessionId: group.sessionId,
+
+          date: group.date,
+
+          source: group.source,
+
+          status: "historical",
+
+          readOnly: true,
+
+          historical: true,
+
+          totalObservations:
+            group.totalObservations,
+
+          withNotes: group.withNotes,
+        }));
       }
-    });
-    req.on("end", () => resolve(data));
-    req.on("error", reject);
-  });
+    )
+  );
+
+  return {
+    ok: true,
+
+    sessions: results
+      .flat()
+      .sort(
+        (a, b) =>
+          b.date.localeCompare(a.date)
+      ),
+  };
 }
-function send(res, status, body, type) {
-  res.writeHead(status, { "Content-Type": type });
+
+async function historicalSession({
+  source,
+  date,
+}) {
+  checkDate(date);
+
+  const result = await getAnalysis({
+    source,
+    date,
+  });
+
+  return {
+    ok: true,
+
+    historical: true,
+
+    readOnly: true,
+
+    source,
+
+    ...result,
+  };
+}
+
+/* ---------- Static browser files ---------- */
+
+const HTML = "text/html; charset=utf-8";
+
+const JS = "text/javascript; charset=utf-8";
+
+const CSS = "text/css; charset=utf-8";
+
+const JSON_TYPE =
+  "application/json; charset=utf-8";
+
+const STATIC = new Map([
+  ["/", ["public/index.html", HTML]],
+
+  ["/app.js", ["public/app.js", JS]],
+
+  ["/style.css", ["public/style.css", CSS]],
+
+  ["/api.js", ["public/api.js", JS]],
+
+  ["/guide", ["public/guide.html", HTML]],
+
+  ["/guide.js", ["public/guide.js", JS]],
+
+  ["/guide.css", ["public/guide.css", CSS]],
+
+  ["/analysis", ["public/analysis.html", HTML]],
+
+  ["/analysis.js", ["public/analysis.js", JS]],
+
+  ["/analysis.css", ["public/analysis.css", CSS]],
+
+  ["/sessions", ["public/sessions.html", HTML]],
+
+  ["/sessions.js", ["public/sessions.js", JS]],
+
+  ["/sessions.css", ["public/sessions.css", CSS]],
+
+  ["/session-api.js", ["public/session-api.js", JS]],
+
+  ["/shared/scoring.js", ["shared/scoring.js", JS]],
+
+  ["/shared/skills.js", ["shared/skills.js", JS]],
+
+  [
+    "/shared/skills-weekly.js",
+    ["shared/skills-weekly.js", JS],
+  ],
+
+  [
+    "/shared/skills-monthly.js",
+    ["shared/skills-monthly.js", JS],
+  ],
+
+  [
+    "/shared/observation.js",
+    ["shared/observation.js", JS],
+  ],
+
+  [
+    "/shared/session.js",
+    ["shared/session.js", JS],
+  ],
+]);
+
+/* ---------- API routes ---------- */
+
+const ROUTES = new Map([
+  [
+    "/api/data",
+
+    ({ source }) =>
+      loadFirstTab(
+        sheetFor(source),
+
+        [
+          LOG_TAB,
+          ANALYSIS_TAB,
+          SESSION_TAB,
+          SESSION_OBSERVATION_TAB,
+          SESSION_ANALYSIS_TAB,
+        ]
+      ),
+  ],
+
+  ["/api/save", saveEntry],
+
+  ["/api/sessions", listSessions],
+
+  ["/api/analysis", getAnalysis],
+
+  ["/api/analyze", analyze],
+
+  ["/api/session/start", sessionService.start],
+
+  ["/api/session/get", sessionService.get],
+
+  ["/api/session/resume", sessionService.resume],
+
+  ["/api/session/list", sessionService.list],
+
+  ["/api/session/save", sessionService.save],
+
+  ["/api/session/finish", sessionService.finish],
+
+  ["/api/session/reopen", sessionService.reopen],
+
+  ["/api/session/historical", historicalSessions],
+
+  [
+    "/api/session/historical/get",
+    historicalSession,
+  ],
+
+  [
+    "/api/session/analysis",
+    getSessionAnalysis,
+  ],
+
+  [
+    "/api/session/analyze",
+    generateSessionAnalysis,
+  ],
+]);
+
+/* ---------- HTTP helpers ---------- */
+
+async function readBody(req) {
+  const chunks = [];
+
+  let size = 0;
+
+  for await (const chunk of req) {
+    size += chunk.length;
+
+    if (size > MAX_BODY_BYTES) {
+      throw httpError(
+        413,
+        "Request too large."
+      );
+    }
+
+    chunks.push(chunk);
+  }
+
+  const text = Buffer.concat(chunks)
+    .toString("utf8");
+
+  let body;
+
+  try {
+    body = JSON.parse(text || "{}");
+  } catch {
+    throw httpError(
+      400,
+      "Invalid JSON request."
+    );
+  }
+
+  if (
+    !body ||
+    typeof body !== "object" ||
+    Array.isArray(body)
+  ) {
+    throw httpError(
+      400,
+      "Invalid request body."
+    );
+  }
+
+  return body;
+}
+
+function send(
+  res,
+  status,
+  body,
+  contentType
+) {
+  res.writeHead(status, {
+    "Content-Type": contentType,
+
+    "Cache-Control": "no-store",
+
+    "X-Content-Type-Options": "nosniff",
+
+    "Referrer-Policy": "same-origin",
+
+    "X-Frame-Options": "DENY",
+  });
+
   res.end(body);
 }
-http
-  .createServer(async (req, res) => {
-    const url = new URL(req.url, "http://localhost");
+
+function sendJSON(res, status, data) {
+  send(
+    res,
+
+    status,
+
+    JSON.stringify(data),
+
+    JSON_TYPE
+  );
+}
+
+/* ---------- HTTP server ---------- */
+
+const server = http.createServer(
+  async (req, res) => {
+    let pathname = "";
+
     try {
-      if (req.method === "POST" && routes[url.pathname]) {
+      const url = new URL(
+        req.url,
+
+        "http://localhost"
+      );
+
+      pathname = url.pathname;
+
+      if (
+        req.method === "POST" &&
+        ROUTES.has(pathname)
+      ) {
         if (!authorized(req)) {
-          return send(res, 401, JSON.stringify({ error: "Wrong password" }), "application/json");
+          return sendJSON(
+            res,
+            401,
+            {
+              error: "Wrong password.",
+            }
+          );
         }
-        const body = JSON.parse((await readBody(req)) || "{}");
-        const out = await routes[url.pathname](body);
-        return send(res, 200, JSON.stringify(out), "application/json");
+
+        const contentType =
+          req.headers["content-type"] || "";
+
+        if (
+          contentType
+            .split(";")[0]
+            .trim()
+            .toLowerCase() !== "application/json"
+        ) {
+          throw httpError(
+            415,
+            "Expected application/json."
+          );
+        }
+
+        if (
+          req.headers["sec-fetch-site"] ===
+          "cross-site"
+        ) {
+          throw httpError(
+            403,
+            "Cross-site API requests are not allowed."
+          );
+        }
+
+        const body = await readBody(req);
+
+        const handler = ROUTES.get(
+          pathname
+        );
+
+        const result = await handler(
+          body
+        );
+
+        return sendJSON(
+          res,
+          200,
+          result
+        );
       }
-      const file = STATIC[url.pathname];
-      if (req.method === "GET" && file) {
-        const content = await readFile(new URL(file[0], import.meta.url));
-        return send(res, 200, content, file[1]);
+
+      if (
+        req.method === "GET" &&
+        STATIC.has(pathname)
+      ) {
+        const [filename, contentType] =
+          STATIC.get(pathname);
+
+        const content = await readFile(
+          new URL(filename, import.meta.url)
+        );
+
+        return send(
+          res,
+
+          200,
+
+          content,
+
+          contentType
+        );
       }
-      send(res, 404, "Not found", "text/plain");
-    } catch (e) {
-      console.error(`${url.pathname} error:`, e.message);
-      send(res, e.status || 500, JSON.stringify({ error: e.message }), "application/json");
+
+      send(
+        res,
+
+        404,
+
+        "Not found",
+
+        "text/plain; charset=utf-8"
+      );
+    } catch (error) {
+      console.error(
+        `${pathname} error:`,
+        error.message
+      );
+
+      if (
+        res.headersSent ||
+        res.destroyed
+      ) {
+        return;
+      }
+
+      const status =
+        Number.isInteger(error.status) &&
+        error.status >= 400 &&
+        error.status <= 599
+          ? error.status
+          : 500;
+
+      sendJSON(
+        res,
+
+        status,
+
+        {
+          error:
+            error.message ||
+            "Server error.",
+        }
+      );
     }
-  })
-  .listen(PORT, HOST, () => {
-    console.log(`Dashboard running at http://localhost:${PORT}`);
-  });
+  }
+);
+
+server.listen(PORT, HOST, () => {
+  console.log("");
+
+  console.log(
+    "Learning4Kids Dashboard v0.6.0"
+  );
+
+  console.log(
+    "--------------------------------"
+  );
+
+  console.log(
+    `Dashboard: http://${HOST}:${PORT}`
+  );
+
+  console.log(
+    `Sessions:  http://${HOST}:${PORT}/sessions`
+  );
+
+  console.log(
+    `Guide:     http://${HOST}:${PORT}/guide`
+  );
+
+  console.log(
+    `Analysis:  http://${HOST}:${PORT}/analysis`
+  );
+
+  console.log("");
+});
