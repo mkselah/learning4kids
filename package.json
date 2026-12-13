@@ -1,13 +1,32 @@
 {
   "name": "learning4kids-dashboard",
-  "version": "0.1.0",
+  "version": "0.7.0-alpha.1",
   "private": true,
   "type": "module",
+  "description": "Football player development, live observations, session management, performance tracking and AI analysis",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --env-file=.env server.js"
+    "dev": "node --env-file=.env server.js",
+    "test": "node --test",
+    "test:scoring": "node --test tests/scoring.test.js",
+    "test:skills": "node --test tests/skills.test.js",
+    "test:observation": "node --test tests/observation.test.js",
+    "test:session": "node --test tests/session.test.js",
+    "test:schema": "node --test tests/session-schema.test.js",
+    "test:service": "node --test tests/session-service.test.js",
+    "test:live": "node --test tests/live.test.js",
+    "test:phase1": "node --test tests/scoring.test.js tests/skills.test.js tests/observation.test.js",
+    "test:phase2": "node --test tests/session.test.js tests/session-schema.test.js tests/session-service.test.js",
+    "test:phase3": "node --test tests/live.test.js",
+    "check": "node --check server.js && node --check public/api.js && node --check public/guide.js && node --check public/app.js && node --check public/analysis.js && node --check public/session-api.js && node --check public/sessions.js && node --check shared/scoring.js && node --check shared/skills.js && node --check shared/skills-weekly.js && node --check shared/skills-monthly.js && node --check shared/observation.js && node --check shared/session.js && node --check shared/live.js && node --check lib/sheets.js && node --check lib/analysis.js && node --check lib/session-schema.js && node --check lib/session-store.js && node --check lib/session-service.js && node --check lib/session-analysis.js && node --check scripts/upgrade-sessions.js && node --check tests/live.test.js",
+    "verify": "npm run check && npm test",
+    "extract:skills": "node scripts/extract-skills.js",
+    "sessions:preview": "node --env-file=.env scripts/upgrade-sessions.js",
+    "sessions:upgrade": "node --env-file=.env scripts/upgrade-sessions.js --apply"
   },
-  "engines": { "node": ">=20.6" },
+  "engines": {
+    "node": ">=20.6"
+  },
   "dependencies": {
     "google-auth-library": "^9.15.0"
   }
