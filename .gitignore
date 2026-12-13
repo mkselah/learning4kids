@@ -1,3 +1,61 @@
+# Dependencies
 node_modules/
+
+# Environment configuration
 .env
+.env.*
+!.env.example
+
+# Google service account credentials
 service-account.json
+service-account-*.json
+google-credentials.json
+credentials.json
+*-service-account.json
+
+# Private keys
+*.pem
+*.p12
+*.pfx
+*.key
+
+# Local secrets
+secrets/
+.secret/
+.secrets/
+
+# Private player data and exports
+exports/
+backups/
+private-data/
+*-live-draft.json
+*-original-live-draft.json
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Test coverage
+coverage/
+.nyc_output/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.bak
+
+# Operating systems
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE settings
+.vscode/
+.idea/
+
+# Render local files
+.render/

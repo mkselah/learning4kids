@@ -1,6 +1,6 @@
 /**
- * Learning4Kids
- * Phase 2B, 2C and 2D.
+ * Learning4Kids Dashboard
+ * Version 0.7.0
  */
 
 import http from "node:http";
@@ -12,6 +12,10 @@ import {
 import {
   timingSafeEqual,
 } from "node:crypto";
+
+import {
+  pathToFileURL,
+} from "node:url";
 
 import {
   loadFirstTab,
@@ -31,14 +35,20 @@ import {
 } from "./lib/session-schema.js";
 
 import {
-  sessionService,
-} from "./lib/session-service.js";
-
-import {
   SESSION_ANALYSIS_TAB,
   getSessionAnalysis,
   generateSessionAnalysis,
 } from "./lib/session-analysis.js";
+
+import {
+  LIVE_EVENT_TAB,
+  validateLiveTableNames,
+} from "./lib/live-schema.js";
+
+import {
+  liveService,
+  queuedSessionService,
+} from "./lib/live-service.js";
 
 import {
   isValidSkillSource,
@@ -60,12 +70,15 @@ import {
 
 /* ---------- Configuration ---------- */
 
+const VERSION = "0.7.0";
+
 const PORT = Number(
   process.env.PORT || 3000
 );
 
 const HOST =
-  process.env.HOST || "127.0.0.1";
+  process.env.HOST ||
+  (process.env.RENDER ? "0.0.0.0" : "127.0.0.1");
 
 const PASSWORD =
   process.env.APP_PASSWORD || "";
@@ -74,10 +87,11 @@ const LOG_TAB =
   process.env.LOG_TAB || "Skill log";
 
 const ANALYSIS_TAB =
-  process.env.ANALYSIS_TAB ||
-  "Notes analysis";
+  process.env.ANALYSIS_TAB || "Notes analysis";
 
 const MAX_BODY_BYTES = 2_000_000;
+
+const MAX_LIVE_BODY_BYTES = 8_000_000;
 
 const SOURCES = Object.freeze({
   weekly: parseSheetId(
@@ -89,52 +103,71 @@ const SOURCES = Object.freeze({
   ),
 });
 
-if (!SOURCES.weekly && !SOURCES.monthly) {
-  console.error(
-    "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
-  );
+function validateConfiguration() {
+  if (
+    !Number.isInteger(PORT) ||
+    PORT < 1 ||
+    PORT > 65535
+  ) {
+    throw new Error("Invalid PORT configuration.");
+  }
 
-  process.exit(1);
-}
-
-for (const [source, id] of Object.entries(SOURCES)) {
-  if (!id) {
-    console.warn(
-      `Warning: ${source.toUpperCase()}_SHEET_ID is not configured.`
+  if (!SOURCES.weekly && !SOURCES.monthly) {
+    throw new Error(
+      "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
     );
   }
-}
 
-if (!process.env.ANTHROPIC_API_KEY) {
-  console.warn(
-    "Warning: ANTHROPIC_API_KEY is not configured."
-  );
-}
+  for (const [source, id] of Object.entries(SOURCES)) {
+    if (!id) {
+      console.warn(
+        `Warning: ${source.toUpperCase()}_SHEET_ID is not configured.`
+      );
 
-if (HOST !== "127.0.0.1" && !PASSWORD) {
-  console.error(
-    "APP_PASSWORD is required when listening outside localhost."
-  );
+      continue;
+    }
 
-  process.exit(1);
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+      throw new Error(
+        `Invalid ${source.toUpperCase()}_SHEET_ID.`
+      );
+    }
+  }
+
+  if (!process.env.ANTHROPIC_API_KEY) {
+    console.warn(
+      "Warning: ANTHROPIC_API_KEY is not configured. AI analysis is unavailable."
+    );
+  }
+
+  if (
+    (
+      HOST !== "127.0.0.1" ||
+      process.env.NODE_ENV === "production" ||
+      process.env.RENDER
+    ) &&
+    !PASSWORD.trim()
+  ) {
+    throw new Error(
+      "APP_PASSWORD is required for network and production deployments."
+    );
+  }
+
+  validateLiveTableNames();
 }
 
 /* ---------- Authentication ---------- */
 
-function authorized(req) {
-  if (!PASSWORD) {
+function authorized(req, password) {
+  if (!password) {
     return true;
   }
 
   const given = Buffer.from(
-    String(
-      req.headers["x-app-password"] || ""
-    )
+    String(req.headers["x-app-password"] || "")
   );
 
-  const expected = Buffer.from(
-    PASSWORD
-  );
+  const expected = Buffer.from(password);
 
   return (
     given.length === expected.length &&
@@ -173,43 +206,26 @@ function sheetFor(source) {
 /* ---------- Existing skill guide ---------- */
 
 async function saveEntry(body) {
-  const observation = prepareObservation(
-    body
-  );
+  const observation = prepareObservation(body);
 
-  const sheetId = sheetFor(
-    observation.source
-  );
+  const sheetId = sheetFor(observation.source);
 
   await appendRow(
     sheetId,
-
     LOG_TAB,
-
     LOG_HEADER,
-
     createObservationRow(observation)
   );
 
   return {
     ok: true,
-
     tab: LOG_TAB,
-
     skillId: observation.skillId,
-
     skill: observation.skill.name,
-
     source: observation.source,
-
     notesOnly: observation.notesOnly,
-
-    summary: observationSummary(
-      observation
-    ),
-
+    summary: observationSummary(observation),
     statistics: observation.statistics,
-
     score: observation.score,
   };
 }
@@ -237,9 +253,7 @@ function colIndex(columns, name) {
 }
 
 function dayOf(value) {
-  const text = String(
-    value ?? ""
-  ).trim();
+  const text = String(value ?? "").trim();
 
   let match = text.match(
     /^(\d{4})-(\d{2})-(\d{2})/
@@ -276,7 +290,6 @@ function checkDate(date) {
 async function logEntries(source) {
   const data = await loadTabIfExists(
     sheetFor(source),
-
     LOG_TAB
   );
 
@@ -336,47 +349,30 @@ async function logEntries(source) {
 
       const definition = resolveSkill({
         source,
-
         section: section || undefined,
-
         skill,
       });
 
       return {
-        date: dayOf(
-          value("Session date")
-        ),
-
+        date: dayOf(value("Session date")),
         savedAt: value("Saved at"),
-
         type: value("Type"),
-
         source,
-
         section,
-
         skill,
-
         skillId: definition?.id ?? null,
-
         notes: String(
           value("Notes") ?? ""
         ).trim(),
-
         actions: value("Actions"),
-
         points: value("Points"),
-
         percentage: value("Percentage"),
-
         score: value("Score"),
-
         taps: value("Taps"),
       };
     })
     .filter(
-      (entry) =>
-        isValidSessionDate(entry.date)
+      (entry) => isValidSessionDate(entry.date)
     );
 }
 
@@ -385,7 +381,6 @@ async function loadAnalyses(source) {
 
   const data = await loadTabIfExists(
     sheetFor(source),
-
     ANALYSIS_TAB
   );
 
@@ -415,11 +410,7 @@ async function loadAnalyses(source) {
     }
 
     try {
-      map.set(
-        day,
-
-        JSON.parse(row[iData])
-      );
+      map.set(day, JSON.parse(row[iData]));
     } catch {
       // Preserve malformed historical records.
     }
@@ -431,12 +422,10 @@ async function loadAnalyses(source) {
 /* ---------- Existing analysis page ---------- */
 
 async function listSessions({ source }) {
-  const [entries, analyses] =
-    await Promise.all([
-      logEntries(source),
-
-      loadAnalyses(source),
-    ]);
+  const [entries, analyses] = await Promise.all([
+    logEntries(source),
+    loadAnalyses(source),
+  ]);
 
   const groups = groupHistoricalSessions(
     entries,
@@ -445,72 +434,51 @@ async function listSessions({ source }) {
 
   return {
     sessions: groups.map((group) => {
-      const saved = analyses.get(
-        group.date
-      );
+      const saved = analyses.get(group.date);
 
       return {
         date: group.date,
-
         entries: group.totalObservations,
-
         withNotes: group.withNotes,
-
         analyzed: Boolean(saved),
-
         stale:
           Boolean(saved) &&
-          saved.entryCount !==
-            group.totalObservations,
+          saved.entryCount !== group.totalObservations,
       };
     }),
   };
 }
 
-async function getAnalysis({
-  source,
-  date,
-}) {
+async function getAnalysis({ source, date }) {
   checkDate(date);
 
-  const [entries, analyses] =
-    await Promise.all([
-      logEntries(source),
-
-      loadAnalyses(source),
-    ]);
+  const [entries, analyses] = await Promise.all([
+    logEntries(source),
+    loadAnalyses(source),
+  ]);
 
   const todays = entries.filter(
     (entry) => entry.date === date
   );
 
-  const saved =
-    analyses.get(date) ?? null;
+  const saved = analyses.get(date) ?? null;
 
   return {
     date,
-
     entries: todays,
-
     saved,
-
     stale:
       Boolean(saved) &&
       saved.entryCount !== todays.length,
   };
 }
 
-async function analyze({
-  source,
-  date,
-}) {
+async function analyze({ source, date }) {
   checkDate(date);
 
   const id = sheetFor(source);
 
-  const entries = await logEntries(
-    source
-  );
+  const entries = await logEntries(source);
 
   const todays = entries.filter(
     (entry) => entry.date === date
@@ -523,11 +491,7 @@ async function analyze({
     );
   }
 
-  if (
-    !todays.some(
-      (entry) => entry.notes
-    )
-  ) {
+  if (!todays.some((entry) => entry.notes)) {
     throw httpError(
       400,
       "No written notes are available."
@@ -541,28 +505,24 @@ async function analyze({
 
   const record = {
     analysis,
-
     analyzedAt: new Date()
       .toISOString()
       .slice(0, 16)
       .replace("T", " "),
-
     entryCount: todays.length,
   };
 
   const bullets = (items) =>
-    items
-      .map((item) => "• " + item)
-      .join("\n");
+    items.map(
+      (item) => "• " + item
+    ).join("\n");
 
   const focusText = (focus) =>
     `${focus.area}\n` +
     `${focus.why}\n` +
     `Try: ${focus.ideas}`;
 
-  const serialized = JSON.stringify(
-    record
-  );
+  const serialized = JSON.stringify(record);
 
   if (serialized.length > 45000) {
     throw httpError(
@@ -573,57 +533,41 @@ async function analyze({
 
   const row = [
     asSheetText(date, 10),
-
     asSheetText(record.analyzedAt, 16),
-
     todays.length,
-
     asSheetText(analysis.summary, 5000),
-
     asSheetText(
       bullets(analysis.strengths),
       5000
     ),
-
     asSheetText(
       bullets(analysis.weaknesses),
       5000
     ),
-
     asSheetText(
       focusText(analysis.main_focus),
       5000
     ),
-
     asSheetText(
       focusText(analysis.secondary_focus),
       5000
     ),
-
     asSheetText(serialized, 45000),
   ];
 
   await upsertRow(
     id,
-
     ANALYSIS_TAB,
-
     ANALYSIS_HEADER,
-
     date,
-
     row
   );
 
   return {
     date,
-
     entries: todays,
-
     saved: record,
-
     stale: false,
-
     tab: ANALYSIS_TAB,
   };
 }
@@ -637,53 +581,36 @@ async function historicalSessions() {
     );
 
   const results = await Promise.all(
-    configuredSources.map(
-      async (source) => {
-        const entries = await logEntries(
-          source
-        );
+    configuredSources.map(async (source) => {
+      const entries = await logEntries(source);
 
-        return groupHistoricalSessions(
-          entries,
-          source
-        ).map((group) => ({
-          sessionId: group.sessionId,
-
-          date: group.date,
-
-          source: group.source,
-
-          status: "historical",
-
-          readOnly: true,
-
-          historical: true,
-
-          totalObservations:
-            group.totalObservations,
-
-          withNotes: group.withNotes,
-        }));
-      }
-    )
+      return groupHistoricalSessions(
+        entries,
+        source
+      ).map((group) => ({
+        sessionId: group.sessionId,
+        date: group.date,
+        source: group.source,
+        status: "historical",
+        readOnly: true,
+        historical: true,
+        totalObservations: group.totalObservations,
+        withNotes: group.withNotes,
+      }));
+    })
   );
 
   return {
     ok: true,
-
     sessions: results
       .flat()
       .sort(
-        (a, b) =>
-          b.date.localeCompare(a.date)
+        (a, b) => b.date.localeCompare(a.date)
       ),
   };
 }
 
-async function historicalSession({
-  source,
-  date,
-}) {
+async function historicalSession({ source, date }) {
   checkDate(date);
 
   const result = await getAnalysis({
@@ -693,18 +620,14 @@ async function historicalSession({
 
   return {
     ok: true,
-
     historical: true,
-
     readOnly: true,
-
     source,
-
     ...result,
   };
 }
 
-/* ---------- Static browser files ---------- */
+/* ---------- Static files ---------- */
 
 const HTML = "text/html; charset=utf-8";
 
@@ -712,40 +635,40 @@ const JS = "text/javascript; charset=utf-8";
 
 const CSS = "text/css; charset=utf-8";
 
-const JSON_TYPE =
-  "application/json; charset=utf-8";
+const JSON_TYPE = "application/json; charset=utf-8";
+
+const TEXT = "text/plain; charset=utf-8";
 
 const STATIC = new Map([
   ["/", ["public/index.html", HTML]],
-
   ["/app.js", ["public/app.js", JS]],
-
   ["/style.css", ["public/style.css", CSS]],
-
   ["/api.js", ["public/api.js", JS]],
 
   ["/guide", ["public/guide.html", HTML]],
-
   ["/guide.js", ["public/guide.js", JS]],
-
   ["/guide.css", ["public/guide.css", CSS]],
 
   ["/analysis", ["public/analysis.html", HTML]],
-
   ["/analysis.js", ["public/analysis.js", JS]],
-
   ["/analysis.css", ["public/analysis.css", CSS]],
 
   ["/sessions", ["public/sessions.html", HTML]],
-
   ["/sessions.js", ["public/sessions.js", JS]],
-
   ["/sessions.css", ["public/sessions.css", CSS]],
-
   ["/session-api.js", ["public/session-api.js", JS]],
 
-  ["/shared/scoring.js", ["shared/scoring.js", JS]],
+  ["/live", ["public/live.html", HTML]],
+  ["/live.js", ["public/live.js", JS]],
+  ["/live.css", ["public/live.css", CSS]],
+  ["/live-api.js", ["public/live-api.js", JS]],
 
+  [
+    "/live-navigation.js",
+    ["public/live-navigation.js", JS],
+  ],
+
+  ["/shared/scoring.js", ["shared/scoring.js", JS]],
   ["/shared/skills.js", ["shared/skills.js", JS]],
 
   [
@@ -763,75 +686,171 @@ const STATIC = new Map([
     ["shared/observation.js", JS],
   ],
 
-  [
-    "/shared/session.js",
-    ["shared/session.js", JS],
-  ],
+  ["/shared/session.js", ["shared/session.js", JS]],
+  ["/shared/live.js", ["shared/live.js", JS]],
 ]);
+
+/* ---------- Shared navigation ---------- */
+
+const NAVIGATION_PAGES = new Set([
+  "/",
+  "/guide",
+  "/analysis",
+  "/sessions",
+]);
+
+function addNavigation(content) {
+  const html = content.toString("utf8");
+
+  if (html.includes('src="/live-navigation.js"')) {
+    return html;
+  }
+
+  return html.replace(
+    /<\/body>/i,
+    `
+      <script
+        type="module"
+        src="/live-navigation.js"
+      ></script>
+    </body>`
+  );
+}
 
 /* ---------- API routes ---------- */
 
-const ROUTES = new Map([
-  [
-    "/api/data",
+function createRoutes(
+  sessions = queuedSessionService,
+  live = liveService
+) {
+  return new Map([
+    [
+      "/api/data",
+      ({ source }) =>
+        loadFirstTab(
+          sheetFor(source),
+          [
+            LOG_TAB,
+            ANALYSIS_TAB,
+            SESSION_TAB,
+            SESSION_OBSERVATION_TAB,
+            SESSION_ANALYSIS_TAB,
+            LIVE_EVENT_TAB,
+          ]
+        ),
+    ],
 
-    ({ source }) =>
-      loadFirstTab(
-        sheetFor(source),
+    ["/api/save", saveEntry],
 
-        [
-          LOG_TAB,
-          ANALYSIS_TAB,
-          SESSION_TAB,
-          SESSION_OBSERVATION_TAB,
-          SESSION_ANALYSIS_TAB,
-        ]
-      ),
-  ],
+    ["/api/sessions", listSessions],
 
-  ["/api/save", saveEntry],
+    ["/api/analysis", getAnalysis],
 
-  ["/api/sessions", listSessions],
+    ["/api/analyze", analyze],
 
-  ["/api/analysis", getAnalysis],
+    /*
+     * All standard session mutations must use
+     * the same outer queue as live mutations.
+     */
 
-  ["/api/analyze", analyze],
+    [
+      "/api/session/start",
+      (body) => sessions.start(body),
+    ],
 
-  ["/api/session/start", sessionService.start],
+    [
+      "/api/session/get",
+      (body) => sessions.get(body),
+    ],
 
-  ["/api/session/get", sessionService.get],
+    [
+      "/api/session/resume",
+      (body) => sessions.resume(body),
+    ],
 
-  ["/api/session/resume", sessionService.resume],
+    [
+      "/api/session/list",
+      (body) => sessions.list(body),
+    ],
 
-  ["/api/session/list", sessionService.list],
+    [
+      "/api/session/save",
+      (body) => sessions.save(body),
+    ],
 
-  ["/api/session/save", sessionService.save],
+    [
+      "/api/session/finish",
+      (body) => sessions.finish(body),
+    ],
 
-  ["/api/session/finish", sessionService.finish],
+    [
+      "/api/session/reopen",
+      (body) => sessions.reopen(body),
+    ],
 
-  ["/api/session/reopen", sessionService.reopen],
+    [
+      "/api/session/historical",
+      historicalSessions,
+    ],
 
-  ["/api/session/historical", historicalSessions],
+    [
+      "/api/session/historical/get",
+      historicalSession,
+    ],
 
-  [
-    "/api/session/historical/get",
-    historicalSession,
-  ],
+    [
+      "/api/session/analysis",
+      getSessionAnalysis,
+    ],
 
-  [
-    "/api/session/analysis",
-    getSessionAnalysis,
-  ],
+    [
+      "/api/session/analyze",
+      generateSessionAnalysis,
+    ],
 
-  [
-    "/api/session/analyze",
-    generateSessionAnalysis,
-  ],
-]);
+    /*
+     * Phase 3 live observation.
+     */
 
-/* ---------- HTTP helpers ---------- */
+    [
+      "/api/live/open",
+      (body) => live.open(body),
+    ],
 
-async function readBody(req) {
+    [
+      "/api/live/check",
+      (body) => live.check(body),
+    ],
+
+    [
+      "/api/live/timeline",
+      (body) => live.timeline(body),
+    ],
+
+    [
+      "/api/live/finish",
+      (body) => live.finish(body),
+    ],
+  ]);
+}
+
+/* ---------- HTTP request helpers ---------- */
+
+async function readBody(req, maximumBytes) {
+  const declaredLength = Number(
+    req.headers["content-length"]
+  );
+
+  if (
+    Number.isFinite(declaredLength) &&
+    declaredLength > maximumBytes
+  ) {
+    throw httpError(
+      413,
+      "Request too large."
+    );
+  }
+
   const chunks = [];
 
   let size = 0;
@@ -839,7 +858,7 @@ async function readBody(req) {
   for await (const chunk of req) {
     size += chunk.length;
 
-    if (size > MAX_BODY_BYTES) {
+    if (size > maximumBytes) {
       throw httpError(
         413,
         "Request too large."
@@ -877,202 +896,377 @@ async function readBody(req) {
   return body;
 }
 
+/* ---------- HTTP response helpers ---------- */
+
 function send(
   res,
   status,
   body,
-  contentType
+  contentType,
+  headOnly = false
 ) {
   res.writeHead(status, {
     "Content-Type": contentType,
-
     "Cache-Control": "no-store",
-
     "X-Content-Type-Options": "nosniff",
-
     "Referrer-Policy": "same-origin",
-
     "X-Frame-Options": "DENY",
+    "Cross-Origin-Resource-Policy": "same-origin",
+
+    "Permissions-Policy":
+      "camera=(), microphone=(), geolocation=()",
   });
 
-  res.end(body);
+  res.end(headOnly ? undefined : body);
 }
 
-function sendJSON(res, status, data) {
+function sendJSON(
+  res,
+  status,
+  data,
+  headOnly = false
+) {
   send(
     res,
-
     status,
-
     JSON.stringify(data),
-
-    JSON_TYPE
+    JSON_TYPE,
+    headOnly
   );
 }
 
-/* ---------- HTTP server ---------- */
+/* ---------- HTTP server factory ---------- */
 
-const server = http.createServer(
-  async (req, res) => {
-    let pathname = "";
+export function createAppServer(options = {}) {
+  const password = options.password ?? PASSWORD;
 
-    try {
-      const url = new URL(
-        req.url,
+  const routes = createRoutes(
+    options.sessionService ?? queuedSessionService,
+    options.liveService ?? liveService
+  );
 
-        "http://localhost"
-      );
+  const logErrors = options.logErrors !== false;
 
-      pathname = url.pathname;
+  const server = http.createServer(
+    async (req, res) => {
+      let pathname = "";
 
-      if (
-        req.method === "POST" &&
-        ROUTES.has(pathname)
-      ) {
-        if (!authorized(req)) {
+      try {
+        const url = new URL(
+          req.url,
+          "http://localhost"
+        );
+
+        pathname = url.pathname;
+
+        const readOnly =
+          req.method === "GET" ||
+          req.method === "HEAD";
+
+        /*
+         * Public liveness endpoint.
+         * No spreadsheet reads or private data.
+         */
+
+        if (readOnly && pathname === "/healthz") {
           return sendJSON(
             res,
-            401,
+            200,
             {
-              error: "Wrong password.",
-            }
+              ok: true,
+              service: "learning4kids",
+              version: VERSION,
+            },
+            req.method === "HEAD"
           );
         }
 
-        const contentType =
-          req.headers["content-type"] || "";
+        /*
+         * All registered API routes require
+         * authentication when configured.
+         */
 
-        if (
-          contentType
-            .split(";")[0]
-            .trim()
-            .toLowerCase() !== "application/json"
-        ) {
-          throw httpError(
-            415,
-            "Expected application/json."
+        if (routes.has(pathname)) {
+          if (req.method !== "POST") {
+            res.setHeader("Allow", "POST");
+
+            return sendJSON(
+              res,
+              405,
+              { error: "POST required." }
+            );
+          }
+
+          if (!authorized(req, password)) {
+            return sendJSON(
+              res,
+              401,
+              { error: "Wrong password." }
+            );
+          }
+
+          const contentType =
+            req.headers["content-type"] || "";
+
+          if (
+            contentType
+              .split(";")[0]
+              .trim()
+              .toLowerCase() !== "application/json"
+          ) {
+            throw httpError(
+              415,
+              "Expected application/json."
+            );
+          }
+
+          if (
+            req.headers["sec-fetch-site"] ===
+            "cross-site"
+          ) {
+            throw httpError(
+              403,
+              "Cross-site API requests are not allowed."
+            );
+          }
+
+          const maximumBytes =
+            pathname.startsWith("/api/live/")
+              ? MAX_LIVE_BODY_BYTES
+              : MAX_BODY_BYTES;
+
+          const body = await readBody(
+            req,
+            maximumBytes
+          );
+
+          const handler = routes.get(pathname);
+
+          const result = await handler(body);
+
+          return sendJSON(
+            res,
+            200,
+            result
           );
         }
 
-        if (
-          req.headers["sec-fetch-site"] ===
-          "cross-site"
-        ) {
-          throw httpError(
-            403,
-            "Cross-site API requests are not allowed."
+        /*
+         * Only explicitly registered static
+         * files are available to the browser.
+         */
+
+        if (readOnly && STATIC.has(pathname)) {
+          const [filename, contentType] =
+            STATIC.get(pathname);
+
+          let content = await readFile(
+            new URL(filename, import.meta.url)
+          );
+
+          if (
+            contentType === HTML &&
+            NAVIGATION_PAGES.has(pathname)
+          ) {
+            content = addNavigation(content);
+          }
+
+          return send(
+            res,
+            200,
+            content,
+            contentType,
+            req.method === "HEAD"
           );
         }
 
-        const body = await readBody(req);
-
-        const handler = ROUTES.get(
-          pathname
-        );
-
-        const result = await handler(
-          body
-        );
-
-        return sendJSON(
-          res,
-          200,
-          result
-        );
-      }
-
-      if (
-        req.method === "GET" &&
-        STATIC.has(pathname)
-      ) {
-        const [filename, contentType] =
-          STATIC.get(pathname);
-
-        const content = await readFile(
-          new URL(filename, import.meta.url)
-        );
+        if (pathname.startsWith("/api/")) {
+          return sendJSON(
+            res,
+            404,
+            { error: "API endpoint not found." }
+          );
+        }
 
         return send(
           res,
+          404,
+          "Not found",
+          TEXT,
+          req.method === "HEAD"
+        );
+      } catch (error) {
+        const status =
+          Number.isInteger(error.status) &&
+          error.status >= 400 &&
+          error.status <= 599
+            ? error.status
+            : 500;
 
-          200,
+        if (logErrors) {
+          console.error(
+            `${pathname} error (${status}):`,
+            error.message
+          );
+        }
 
-          content,
+        if (res.headersSent || res.destroyed) {
+          return;
+        }
 
-          contentType
+        const publicMessage =
+          status >= 500 &&
+          process.env.NODE_ENV === "production"
+            ? "The server could not complete the request. Check the server logs."
+            : error.message || "Server error.";
+
+        return sendJSON(
+          res,
+          status,
+          {
+            error: publicMessage,
+          }
         );
       }
+    }
+  );
 
-      send(
-        res,
+  server.requestTimeout = 180000;
 
-        404,
+  server.headersTimeout = 30000;
 
-        "Not found",
+  server.keepAliveTimeout = 5000;
 
-        "text/plain; charset=utf-8"
-      );
-    } catch (error) {
+  return server;
+}
+
+/* ---------- Production startup ---------- */
+
+function start() {
+  validateConfiguration();
+
+  const server = createAppServer();
+
+  server.listen(PORT, HOST, () => {
+    console.log("");
+
+    console.log(
+      `Learning4Kids Dashboard v${VERSION}`
+    );
+
+    console.log(
+      "------------------------------------"
+    );
+
+    console.log(
+      `Dashboard: http://${HOST}:${PORT}`
+    );
+
+    console.log(
+      `Sessions:  http://${HOST}:${PORT}/sessions`
+    );
+
+    console.log(
+      `Live:      http://${HOST}:${PORT}/live`
+    );
+
+    console.log(
+      `Guide:     http://${HOST}:${PORT}/guide`
+    );
+
+    console.log(
+      `Analysis:  http://${HOST}:${PORT}/analysis`
+    );
+
+    console.log(
+      `Health:    http://${HOST}:${PORT}/healthz`
+    );
+
+    console.log("");
+  });
+
+  server.on("error", (error) => {
+    console.error(
+      "HTTP server error:",
+      error.message
+    );
+
+    process.exitCode = 1;
+  });
+
+  let shuttingDown = false;
+
+  function shutdown(signal) {
+    if (shuttingDown) {
+      return;
+    }
+
+    shuttingDown = true;
+
+    console.log(
+      `${signal} received. Closing HTTP server…`
+    );
+
+    const timeout = setTimeout(() => {
       console.error(
-        `${pathname} error:`,
-        error.message
+        "Shutdown timeout reached."
       );
 
-      if (
-        res.headersSent ||
-        res.destroyed
-      ) {
+      server.closeAllConnections();
+
+      process.exit(1);
+    }, 30000);
+
+    timeout.unref();
+
+    server.close((error) => {
+      clearTimeout(timeout);
+
+      if (error) {
+        console.error(error.message);
+
+        process.exitCode = 1;
+
         return;
       }
 
-      const status =
-        Number.isInteger(error.status) &&
-        error.status >= 400 &&
-        error.status <= 599
-          ? error.status
-          : 500;
+      console.log("HTTP server closed.");
+    });
 
-      sendJSON(
-        res,
-
-        status,
-
-        {
-          error:
-            error.message ||
-            "Server error.",
-        }
-      );
-    }
+    server.closeIdleConnections();
   }
+
+  process.once(
+    "SIGTERM",
+    () => shutdown("SIGTERM")
+  );
+
+  process.once(
+    "SIGINT",
+    () => shutdown("SIGINT")
+  );
+}
+
+/*
+ * Importing this file from automated tests
+ * does not start a production server.
+ */
+
+const isMain = Boolean(
+  process.argv[1] &&
+  import.meta.url ===
+    pathToFileURL(process.argv[1]).href
 );
 
-server.listen(PORT, HOST, () => {
-  console.log("");
+if (isMain) {
+  try {
+    start();
+  } catch (error) {
+    console.error(
+      "Startup failed:",
+      error.message
+    );
 
-  console.log(
-    "Learning4Kids Dashboard v0.6.0"
-  );
-
-  console.log(
-    "--------------------------------"
-  );
-
-  console.log(
-    `Dashboard: http://${HOST}:${PORT}`
-  );
-
-  console.log(
-    `Sessions:  http://${HOST}:${PORT}/sessions`
-  );
-
-  console.log(
-    `Guide:     http://${HOST}:${PORT}/guide`
-  );
-
-  console.log(
-    `Analysis:  http://${HOST}:${PORT}/analysis`
-  );
-
-  console.log("");
-});
+    process.exitCode = 1;
+  }
+}

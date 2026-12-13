@@ -1,0 +1,57 @@
+services:
+  - type: web
+    name: learning4kids-dashboard
+    runtime: node
+    plan: starter
+    numInstances: 1
+
+    buildCommand: npm ci && npm run verify
+
+    startCommand: npm start
+
+    healthCheckPath: /healthz
+
+    autoDeploy: true
+
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+
+      - key: NODE_ENV
+        value: production
+
+      - key: HOST
+        value: 0.0.0.0
+
+      - key: APP_PASSWORD
+        sync: false
+
+      - key: WEEKLY_SHEET_ID
+        sync: false
+
+      - key: MONTHLY_SHEET_ID
+        sync: false
+
+      - key: SESSION_SHEET_ID
+        sync: false
+
+      - key: GOOGLE_KEY_FILE
+        value: /etc/secrets/service-account.json
+
+      - key: LOG_TAB
+        value: Skill log
+
+      - key: ANALYSIS_TAB
+        value: Notes analysis
+
+      - key: SESSION_TAB
+        value: Sessions
+
+      - key: SESSION_OBSERVATION_TAB
+        value: Session observations
+
+      - key: SESSION_ANALYSIS_TAB
+        value: Session analysis
+
+      - key: LIVE_EVENT_TAB
+        value: Live events
