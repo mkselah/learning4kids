@@ -43,10 +43,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** first touch, passing, ball control, dribbling, shooting, weak foot.",
         "levels": [
-          "Action succeeds **and** improves play: controlled touch into space, completed forward/useful pass, successful dribble, shot on target, or weak-foot action works.",
-          "Action succeeds and keeps possession, but does not improve play.",
-          "Action is messy/heavy/slow, but he or team recovers possession.",
-          "Action fails: possession lost, ball out, pass intercepted, dribble tackled, shot wasted, or touch gives opponent ball."
+          "Executes the intended action cleanly, accurately and with appropriate weight, control or placement.",
+          "Executes the action successfully, but a small technical adjustment would improve it.",
+          "Technical error makes the action difficult or requires recovery.",
+          "Technical error prevents the intended action from being completed effectively."
         ]
       },
       {
@@ -59,10 +59,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** choosing pass, dribble, shoot, protect, or turn.",
         "levels": [
-          "Chooses the best available action **and** it works: improves attack, escapes pressure, or prevents danger.",
-          "Chooses a safe action that works, but misses a better forward option.",
-          "Decision is late/risky/wrong, but team keeps ball or avoids danger.",
-          "Decision causes loss, danger, or wasted chance: forced dribble, bad shot choice, held ball too long, or ignored open teammate."
+          "Selects one of the best available options considering pressure, space, teammates, risk and game situation.",
+          "Chooses a reasonable action, but misses a better forward option.",
+          "Decision is difficult/late/risky, despite a clearly better alternative.",
+          "Selects a clearly inappropriate option that creates avoidable danger or wastes an obvious opportunity."
         ]
       },
       {
@@ -75,10 +75,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** looking before receiving, while playing, and while defending.",
         "levels": [
-          "Scans/checks shoulder **and** uses the information correctly: turns away from pressure, finds open teammate, opens body, or tracks danger.",
-          "Scans, but action is only safe/neutral. Possession or defensive shape is kept.",
-          "Scan is late/incomplete, causing pressure or missed option, but no clear loss/danger.",
-          "Does not scan and misses pressure, teammate, space, or runner, causing loss or danger."
+          "Checks relevant space, pressure or teammates early enough and demonstrates awareness through preparation or positioning.",
+          "Makes a useful check, but misses some relevant information or could update it sooner.",
+          "Checks late or incompletely, limiting preparation for the next action.",
+          "Doesnt scan for relevant information and remains visibly unaware of an important situation."
         ]
       },
       {
@@ -91,10 +91,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** support angles, runs into space, movement after passing, availability.",
         "levels": [
-          "Movement creates a clear useful option: open passing lane, forward run, support behind ball, or pulls defender away.",
-          "Movement makes him available, but does not clearly improve attack.",
-          "Movement is late/too close/too far, but he remains partly useful.",
-          "Stands still, hides behind opponent, blocks teammate space, or is disconnected from play."
+          "Creates or maintains a valuable passing option, creates space for a teammate or occupies a defender effectively.",
+          "Provides a useful support option or maintains appropriate team spacing.",
+          "Position or movement is slightly late, crowded or difficult to reach.",
+          "Fails to provide needed support or occupies space that clearly restricts a teammate."
         ]
       },
       {
@@ -107,10 +107,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** pressing, recovery runs, duels, tracking, interceptions, blocks, tackles.",
         "levels": [
-          "Defensive action wins ball, blocks shot/pass, forces turnover, tracks runner, or stops clear danger.",
-          "Defensive action delays opponent or keeps good position, but does not win ball.",
-          "Defensive action is late/weak, but still slows play slightly or he recovers.",
-          "Stops, fails to recover, gets beaten easily, loses runner, or action creates danger."
+          "Effectively prevents danger, wins possession legally, forces play away from danger or protects a dangerous space.",
+          "Maintains appropriate defensive shape, delays the opponent or provides useful cover.",
+          "Reacts late or takes an imperfect position but still provides some defensive value.",
+          "A clearly avoidable defensive error leaves a dangerous opponent or space unprotected."
         ]
       },
       {
@@ -123,10 +123,10 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** effort, bravery, reaction after mistakes, positivity.",
         "levels": [
-          "After challenge/mistake, immediately tries again, sprints, asks for ball, encourages, or takes brave action.",
+          "Responds constructively to a challenge or mistake and actively engages in the next relevant action.",
           "Stays involved and positive, but without clear extra effort/bravery.",
-          "Shows frustration/hesitation briefly, but returns to play.",
-          "Gives up, avoids action, complains, stops running, or negative reaction affects next play."
+          "Temporarily disengages but returns to the task independently or with encouragement.",
+          "Remains disengaged from a relevant task despite a clear opportunity and appropriate support."
         ]
       },
       {
@@ -139,9 +139,9 @@ export const WEEKLY_DEFINITIONS = freezeDefinitions(
         "aliases": [],
         "note": "**Includes:** listening, applying corrections, focus, drill rules.",
         "levels": [
-          "Listens first time **and** applies instruction/correction in next relevant action.",
-          "Listens and follows task, but does not clearly apply correction yet.",
-          "Needs repeated instruction or loses focus briefly, but then follows task.",
+          "Demonstrates understanding and independently attempts the instruction in the next relevant situation.",
+          "Understands and attempts the instruction with occasional assistance.",
+          "Requires clarification or repeated reminders before attempting the instruction.",
           "Ignores instruction, breaks drill rule, stays unfocused, or does not apply correction after repeat."
         ]
       }

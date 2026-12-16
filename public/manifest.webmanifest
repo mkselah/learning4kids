@@ -1,0 +1,59 @@
+{
+  "id": "/overview",
+  "name": "Learning4Kids Football Development",
+  "short_name": "Learning4Kids",
+  "description": "Football sessions, live observations, player development, training and goals.",
+  "lang": "en",
+  "start_url": "/overview",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f5f9",
+  "theme_color": "#12346b",
+  "categories": [
+    "sports",
+    "education",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Live observation",
+      "short_name": "Live",
+      "url": "/live"
+    },
+    {
+      "name": "Sessions",
+      "short_name": "Sessions",
+      "url": "/sessions"
+    },
+    {
+      "name": "Development goals",
+      "short_name": "Goals",
+      "url": "/overview#goals"
+    },
+    {
+      "name": "Training calendar",
+      "short_name": "Calendar",
+      "url": "/overview#calendar"
+    }
+  ]
+}

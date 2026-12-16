@@ -1,33 +1,14 @@
-/**
- * Learning4Kids Dashboard
- * Version 0.7.0
- */
-
 import http from "node:http";
-
-import {
-  readFile,
-} from "node:fs/promises";
-
-import {
-  timingSafeEqual,
-} from "node:crypto";
-
-import {
-  pathToFileURL,
-} from "node:url";
+import { readFile } from "node:fs/promises";
+import { timingSafeEqual } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 import {
   loadFirstTab,
   parseSheetId,
   appendRow,
   loadTabIfExists,
-  upsertRow,
 } from "./lib/sheets.js";
-
-import {
-  analyzeSession,
-} from "./lib/analysis.js";
 
 import {
   SESSION_TAB,
@@ -38,7 +19,20 @@ import {
   SESSION_ANALYSIS_TAB,
   getSessionAnalysis,
   generateSessionAnalysis,
+  analysisOverview,
+  previewAnalysis,
+  generateAnalysis,
 } from "./lib/session-analysis.js";
+
+import {
+  AI_ANALYSIS_TAB,
+  validateAnalysisTables,
+} from "./lib/analysis-store.js";
+
+import {
+  readHistoricalEntries,
+  parseHistoricalDate,
+} from "./lib/analysis-data.js";
 
 import {
   LIVE_EVENT_TAB,
@@ -48,11 +42,26 @@ import {
 import {
   liveService,
   queuedSessionService,
+  sessionOperationQueue,
 } from "./lib/live-service.js";
 
 import {
+  loadDashboard,
+} from "./lib/dashboard.js";
+
+import {
+  deleteActiveSession,
+} from "./lib/delete-session.js";
+
+import {
+  DEVELOPMENT_TAB,
+  loadDevelopment,
+  saveDevelopment,
+  validateDevelopmentTables,
+} from "./lib/development.js";
+
+import {
   isValidSkillSource,
-  resolveSkill,
 } from "./shared/skills.js";
 
 import {
@@ -61,7 +70,6 @@ import {
   createObservationRow,
   observationSummary,
   isValidSessionDate,
-  asSheetText,
 } from "./shared/observation.js";
 
 import {
@@ -72,19 +80,15 @@ import {
 
 const VERSION = "0.7.0";
 
-const PORT = Number(
-  process.env.PORT || 3000
-);
+const PORT = Number(process.env.PORT || 3000);
 
 const HOST =
   process.env.HOST ||
   (process.env.RENDER ? "0.0.0.0" : "127.0.0.1");
 
-const PASSWORD =
-  process.env.APP_PASSWORD || "";
+const PASSWORD = process.env.APP_PASSWORD || "";
 
-const LOG_TAB =
-  process.env.LOG_TAB || "Skill log";
+const LOG_TAB = process.env.LOG_TAB || "Skill log";
 
 const ANALYSIS_TAB =
   process.env.ANALYSIS_TAB || "Notes analysis";
@@ -94,13 +98,8 @@ const MAX_BODY_BYTES = 2_000_000;
 const MAX_LIVE_BODY_BYTES = 8_000_000;
 
 const SOURCES = Object.freeze({
-  weekly: parseSheetId(
-    process.env.WEEKLY_SHEET_ID
-  ),
-
-  monthly: parseSheetId(
-    process.env.MONTHLY_SHEET_ID
-  ),
+  weekly: parseSheetId(process.env.WEEKLY_SHEET_ID),
+  monthly: parseSheetId(process.env.MONTHLY_SHEET_ID),
 });
 
 function validateConfiguration() {
@@ -121,7 +120,7 @@ function validateConfiguration() {
   for (const [source, id] of Object.entries(SOURCES)) {
     if (!id) {
       console.warn(
-        `Warning: ${source.toUpperCase()}_SHEET_ID is not configured.`
+        `${source.toUpperCase()}_SHEET_ID is not configured.`
       );
 
       continue;
@@ -134,9 +133,9 @@ function validateConfiguration() {
     }
   }
 
-  if (!process.env.ANTHROPIC_API_KEY) {
+  if (!process.env.OPENAI_API_KEY?.trim()) {
     console.warn(
-      "Warning: ANTHROPIC_API_KEY is not configured. AI analysis is unavailable."
+      "OPENAI_API_KEY is not configured."
     );
   }
 
@@ -153,7 +152,18 @@ function validateConfiguration() {
     );
   }
 
+  if (
+    LOG_TAB.toLowerCase() ===
+    ANALYSIS_TAB.toLowerCase()
+  ) {
+    throw new Error(
+      "LOG_TAB and ANALYSIS_TAB must be different."
+    );
+  }
+
   validateLiveTableNames();
+  validateAnalysisTables();
+  validateDevelopmentTables();
 }
 
 /* ---------- Authentication ---------- */
@@ -203,15 +213,13 @@ function sheetFor(source) {
   return id;
 }
 
-/* ---------- Existing skill guide ---------- */
+/* ---------- Skill guide ---------- */
 
 async function saveEntry(body) {
   const observation = prepareObservation(body);
 
-  const sheetId = sheetFor(observation.source);
-
   await appendRow(
-    sheetId,
+    sheetFor(observation.source),
     LOG_TAB,
     LOG_HEADER,
     createObservationRow(observation)
@@ -230,53 +238,7 @@ async function saveEntry(body) {
   };
 }
 
-/* ---------- Historical data ---------- */
-
-const ANALYSIS_HEADER = [
-  "Session date",
-  "Analyzed at",
-  "Entries analyzed",
-  "Summary",
-  "Strengths",
-  "Weaknesses",
-  "Main focus",
-  "Secondary focus",
-  "Data (JSON)",
-];
-
-function colIndex(columns, name) {
-  return columns.findIndex(
-    (column) =>
-      column.name.trim().toLowerCase() ===
-      name.toLowerCase()
-  );
-}
-
-function dayOf(value) {
-  const text = String(value ?? "").trim();
-
-  let match = text.match(
-    /^(\d{4})-(\d{2})-(\d{2})/
-  );
-
-  if (match) {
-    return match[0];
-  }
-
-  match = text.match(
-    /^(\d{1,2})\/(\d{1,2})\/(\d{4})/
-  );
-
-  if (!match) {
-    return "";
-  }
-
-  return (
-    `${match[3]}-` +
-    `${match[1].padStart(2, "0")}-` +
-    `${match[2].padStart(2, "0")}`
-  );
-}
+/* ---------- Historical analysis ---------- */
 
 function checkDate(date) {
   if (!isValidSessionDate(date)) {
@@ -285,95 +247,6 @@ function checkDate(date) {
       "Session date is missing or invalid."
     );
   }
-}
-
-async function logEntries(source) {
-  const data = await loadTabIfExists(
-    sheetFor(source),
-    LOG_TAB
-  );
-
-  if (!data?.rows?.length) {
-    return [];
-  }
-
-  const indexes = {};
-
-  for (const name of [
-    "Session date",
-    "Saved at",
-    "Type",
-    "Section",
-    "Skill",
-    "Notes",
-    "Actions",
-    "Points",
-    "Percentage",
-    "Score",
-    "Taps",
-  ]) {
-    indexes[name] = colIndex(
-      data.columns,
-      name
-    );
-  }
-
-  for (const name of [
-    "Session date",
-    "Section",
-    "Skill",
-    "Notes",
-  ]) {
-    if (indexes[name] === -1) {
-      throw httpError(
-        500,
-        `Missing "${name}" in "${LOG_TAB}".`
-      );
-    }
-  }
-
-  return data.rows
-    .map((row) => {
-      const value = (name) =>
-        indexes[name] === -1
-          ? null
-          : row[indexes[name]];
-
-      const section = String(
-        value("Section") ?? ""
-      ).trim();
-
-      const skill = String(
-        value("Skill") ?? ""
-      ).trim();
-
-      const definition = resolveSkill({
-        source,
-        section: section || undefined,
-        skill,
-      });
-
-      return {
-        date: dayOf(value("Session date")),
-        savedAt: value("Saved at"),
-        type: value("Type"),
-        source,
-        section,
-        skill,
-        skillId: definition?.id ?? null,
-        notes: String(
-          value("Notes") ?? ""
-        ).trim(),
-        actions: value("Actions"),
-        points: value("Points"),
-        percentage: value("Percentage"),
-        score: value("Score"),
-        taps: value("Taps"),
-      };
-    })
-    .filter(
-      (entry) => isValidSessionDate(entry.date)
-    );
 }
 
 async function loadAnalyses(source) {
@@ -388,29 +261,34 @@ async function loadAnalyses(source) {
     return map;
   }
 
-  const iDate = colIndex(
-    data.columns,
-    "Session date"
-  );
+  const index = (name) =>
+    data.columns.findIndex(
+      (column) =>
+        column.name.trim().toLowerCase() ===
+        name.toLowerCase()
+    );
 
-  const iData = colIndex(
-    data.columns,
-    "Data (JSON)"
-  );
+  const dateIndex = index("Session date");
+  const dataIndex = index("Data (JSON)");
 
-  if (iDate === -1 || iData === -1) {
+  if (dateIndex === -1 || dataIndex === -1) {
     return map;
   }
 
   for (const row of data.rows) {
-    const day = dayOf(row[iDate]);
+    const date = parseHistoricalDate(
+      row[dateIndex]
+    );
 
-    if (!day || !row[iData]) {
+    if (
+      !isValidSessionDate(date) ||
+      !row[dataIndex]
+    ) {
       continue;
     }
 
     try {
-      map.set(day, JSON.parse(row[iData]));
+      map.set(date, JSON.parse(row[dataIndex]));
     } catch {
       // Preserve malformed historical records.
     }
@@ -419,11 +297,11 @@ async function loadAnalyses(source) {
   return map;
 }
 
-/* ---------- Existing analysis page ---------- */
-
 async function listSessions({ source }) {
+  sheetFor(source);
+
   const [entries, analyses] = await Promise.all([
-    logEntries(source),
+    readHistoricalEntries(source),
     loadAnalyses(source),
   ]);
 
@@ -441,6 +319,7 @@ async function listSessions({ source }) {
         entries: group.totalObservations,
         withNotes: group.withNotes,
         analyzed: Boolean(saved),
+
         stale:
           Boolean(saved) &&
           saved.entryCount !== group.totalObservations,
@@ -452,12 +331,14 @@ async function listSessions({ source }) {
 async function getAnalysis({ source, date }) {
   checkDate(date);
 
+  sheetFor(source);
+
   const [entries, analyses] = await Promise.all([
-    logEntries(source),
+    readHistoricalEntries(source),
     loadAnalyses(source),
   ]);
 
-  const todays = entries.filter(
+  const selected = entries.filter(
     (entry) => entry.date === date
   );
 
@@ -465,124 +346,54 @@ async function getAnalysis({ source, date }) {
 
   return {
     date,
-    entries: todays,
+    entries: selected,
     saved,
+
     stale:
       Boolean(saved) &&
-      saved.entryCount !== todays.length,
+      saved.entryCount !== selected.length,
+
+    readOnly: true,
   };
 }
 
-async function analyze({ source, date }) {
-  checkDate(date);
+async function legacyArchive() {
+  const sources = Object.keys(SOURCES)
+    .filter((source) => SOURCES[source]);
 
-  const id = sheetFor(source);
+  const results = await Promise.all(
+    sources.map(async (source) => {
+      const records = await loadAnalyses(source);
 
-  const entries = await logEntries(source);
-
-  const todays = entries.filter(
-    (entry) => entry.date === date
-  );
-
-  if (!todays.length) {
-    throw httpError(
-      404,
-      "No skill log entries for this date."
-    );
-  }
-
-  if (!todays.some((entry) => entry.notes)) {
-    throw httpError(
-      400,
-      "No written notes are available."
-    );
-  }
-
-  const analysis = await analyzeSession(
-    date,
-    todays
-  );
-
-  const record = {
-    analysis,
-    analyzedAt: new Date()
-      .toISOString()
-      .slice(0, 16)
-      .replace("T", " "),
-    entryCount: todays.length,
-  };
-
-  const bullets = (items) =>
-    items.map(
-      (item) => "• " + item
-    ).join("\n");
-
-  const focusText = (focus) =>
-    `${focus.area}\n` +
-    `${focus.why}\n` +
-    `Try: ${focus.ideas}`;
-
-  const serialized = JSON.stringify(record);
-
-  if (serialized.length > 45000) {
-    throw httpError(
-      500,
-      "Analysis is too large to store safely."
-    );
-  }
-
-  const row = [
-    asSheetText(date, 10),
-    asSheetText(record.analyzedAt, 16),
-    todays.length,
-    asSheetText(analysis.summary, 5000),
-    asSheetText(
-      bullets(analysis.strengths),
-      5000
-    ),
-    asSheetText(
-      bullets(analysis.weaknesses),
-      5000
-    ),
-    asSheetText(
-      focusText(analysis.main_focus),
-      5000
-    ),
-    asSheetText(
-      focusText(analysis.secondary_focus),
-      5000
-    ),
-    asSheetText(serialized, 45000),
-  ];
-
-  await upsertRow(
-    id,
-    ANALYSIS_TAB,
-    ANALYSIS_HEADER,
-    date,
-    row
+      return [...records.entries()].map(
+        ([date, record]) => ({
+          source,
+          date,
+          record,
+        })
+      );
+    })
   );
 
   return {
-    date,
-    entries: todays,
-    saved: record,
-    stale: false,
-    tab: ANALYSIS_TAB,
+    ok: true,
+
+    records: results.flat().sort(
+      (a, b) => b.date.localeCompare(a.date)
+    ),
   };
 }
 
-/* ---------- Phase 2 historical sessions ---------- */
+/* ---------- Historical sessions ---------- */
 
 async function historicalSessions() {
-  const configuredSources =
-    Object.keys(SOURCES).filter(
-      (source) => SOURCES[source]
-    );
+  const sources = Object.keys(SOURCES)
+    .filter((source) => SOURCES[source]);
 
   const results = await Promise.all(
-    configuredSources.map(async (source) => {
-      const entries = await logEntries(source);
+    sources.map(async (source) => {
+      const entries =
+        await readHistoricalEntries(source);
 
       return groupHistoricalSessions(
         entries,
@@ -594,7 +405,10 @@ async function historicalSessions() {
         status: "historical",
         readOnly: true,
         historical: true,
-        totalObservations: group.totalObservations,
+
+        totalObservations:
+          group.totalObservations,
+
         withNotes: group.withNotes,
       }));
     })
@@ -602,17 +416,17 @@ async function historicalSessions() {
 
   return {
     ok: true,
-    sessions: results
-      .flat()
-      .sort(
-        (a, b) => b.date.localeCompare(a.date)
-      ),
+
+    sessions: results.flat().sort(
+      (a, b) => b.date.localeCompare(a.date)
+    ),
   };
 }
 
-async function historicalSession({ source, date }) {
-  checkDate(date);
-
+async function historicalSession({
+  source,
+  date,
+}) {
   const result = await getAnalysis({
     source,
     date,
@@ -620,9 +434,9 @@ async function historicalSession({ source, date }) {
 
   return {
     ok: true,
+    source,
     historical: true,
     readOnly: true,
-    source,
     ...result,
   };
 }
@@ -630,20 +444,26 @@ async function historicalSession({ source, date }) {
 /* ---------- Static files ---------- */
 
 const HTML = "text/html; charset=utf-8";
-
 const JS = "text/javascript; charset=utf-8";
-
 const CSS = "text/css; charset=utf-8";
-
 const JSON_TYPE = "application/json; charset=utf-8";
-
 const TEXT = "text/plain; charset=utf-8";
 
 const STATIC = new Map([
   ["/", ["public/index.html", HTML]],
+
+  ["/overview", ["public/overview.html", HTML]],
+  ["/overview.js", ["public/overview.js", JS]],
+  ["/overview.css", ["public/overview.css", CSS]],
+
+  ["/dashboard", ["public/index.html", HTML]],
   ["/app.js", ["public/app.js", JS]],
   ["/style.css", ["public/style.css", CSS]],
+  ["/dashboard.css", ["public/dashboard.css", CSS]],
   ["/api.js", ["public/api.js", JS]],
+
+  ["/forms", ["public/forms.html", HTML]],
+  ["/forms.js", ["public/forms.js", JS]],
 
   ["/guide", ["public/guide.html", HTML]],
   ["/guide.js", ["public/guide.js", JS]],
@@ -658,6 +478,11 @@ const STATIC = new Map([
   ["/sessions.css", ["public/sessions.css", CSS]],
   ["/session-api.js", ["public/session-api.js", JS]],
 
+  [
+    "/delete-session.js",
+    ["public/delete-session.js", JS],
+  ],
+
   ["/live", ["public/live.html", HTML]],
   ["/live.js", ["public/live.js", JS]],
   ["/live.css", ["public/live.css", CSS]],
@@ -668,8 +493,25 @@ const STATIC = new Map([
     ["public/live-navigation.js", JS],
   ],
 
-  ["/shared/scoring.js", ["shared/scoring.js", JS]],
-  ["/shared/skills.js", ["shared/skills.js", JS]],
+  [
+    "/shared/scoring.js",
+    ["shared/scoring.js", JS],
+  ],
+
+  [
+    "/shared/dashboard.js",
+    ["shared/dashboard.js", JS],
+  ],
+
+  [
+    "/shared/development.js",
+    ["shared/development.js", JS],
+  ],
+
+  [
+    "/shared/skills.js",
+    ["shared/skills.js", JS],
+  ],
 
   [
     "/shared/skills-weekly.js",
@@ -686,49 +528,165 @@ const STATIC = new Map([
     ["shared/observation.js", JS],
   ],
 
-  ["/shared/session.js", ["shared/session.js", JS]],
-  ["/shared/live.js", ["shared/live.js", JS]],
-]);
+  [
+    "/shared/session.js",
+    ["shared/session.js", JS],
+  ],
 
-/* ---------- Shared navigation ---------- */
+  [
+    "/shared/live.js",
+    ["shared/live.js", JS],
+  ],
+
+  [
+    "/manifest.webmanifest",
+    [
+      "public/manifest.webmanifest",
+      "application/manifest+json; charset=utf-8",
+    ],
+  ],
+
+  ["/sw.js", ["public/sw.js", JS]],
+
+  ["/icon-192.png", ["public/icon-192.png", "image/png"]],
+  ["/icon-512.png", ["public/icon-512.png", "image/png"]],
+]);
 
 const NAVIGATION_PAGES = new Set([
   "/",
+  "/dashboard",
+  "/forms",
   "/guide",
   "/analysis",
   "/sessions",
 ]);
 
-function addNavigation(content) {
-  const html = content.toString("utf8");
+function addNavigation(content, pathname) {
+  let html = content.toString("utf8");
 
-  if (html.includes('src="/live-navigation.js"')) {
-    return html;
+  const scripts = [];
+
+  /*
+   * Preserve existing dashboard bookmarks.
+   *
+   * /          -> Overview
+   * /#weekly   -> Weekly dashboard
+   * /#monthly  -> Monthly dashboard
+   */
+
+  if (pathname === "/") {
+    html = html.replace(
+      /<head>/i,
+
+      `<head>
+        <script>
+          if (
+            location.hash === "#weekly" ||
+            location.hash === "#monthly"
+          ) {
+            location.replace("/dashboard" + location.hash);
+          } else {
+            location.replace("/overview");
+          }
+        </script>`
+    );
+  }
+
+  if (
+    NAVIGATION_PAGES.has(pathname) &&
+    !html.includes('src="/live-navigation.js"')
+  ) {
+    scripts.push(
+      '<script type="module" src="/live-navigation.js"></script>'
+    );
+  }
+
+  if (
+    ["/sessions", "/live"].includes(pathname) &&
+    !html.includes('src="/delete-session.js"')
+  ) {
+    scripts.push(
+      '<script type="module" src="/delete-session.js"></script>'
+    );
+  }
+
+  if (pathname !== "/overview") {
+    html = html.replace(
+      /href="\/"/g,
+      'href="/dashboard"'
+    );
+
+    html = html.replace(
+      /<div class="row">/i,
+
+      `<div class="row">
+        <a class="nav-link" href="/overview">
+          🏠 Overview
+        </a>`
+    );
+
+    if (pathname === "/forms") {
+      html = html.replace(
+        /<div class="row">/i,
+
+        `<div class="row">
+          <a class="nav-link" href="/dashboard">
+            Dashboard
+          </a>`
+      );
+    }
+
+    html = html.replace(
+      /<\/head>/i,
+
+      `<link rel="manifest" href="/manifest.webmanifest">
+       <link rel="apple-touch-icon" href="/icon-192.png">
+       </head>`
+    );
   }
 
   return html.replace(
     /<\/body>/i,
-    `
-      <script
-        type="module"
-        src="/live-navigation.js"
-      ></script>
-    </body>`
+
+    `${scripts.join("\n")}\n</body>`
   );
 }
 
 /* ---------- API routes ---------- */
 
 function createRoutes(
-  sessions = queuedSessionService,
-  live = liveService
+  sessions,
+  live,
+  dashboard,
+  removeSession,
+  development,
+  developmentSave
 ) {
-  return new Map([
+  const routes = new Map([
+    ["/api/dashboard", (body) => dashboard(body)],
+
+    [
+      "/api/development",
+      (body) => development(body),
+    ],
+
+    [
+      "/api/development/save",
+      (body) => developmentSave(body),
+    ],
+
+    [
+      "/api/session/delete",
+      (body) => removeSession(body),
+    ],
+
     [
       "/api/data",
+
       ({ source }) =>
         loadFirstTab(
           sheetFor(source),
+
           [
             LOG_TAB,
             ANALYSIS_TAB,
@@ -736,56 +694,33 @@ function createRoutes(
             SESSION_OBSERVATION_TAB,
             SESSION_ANALYSIS_TAB,
             LIVE_EVENT_TAB,
+            AI_ANALYSIS_TAB,
+            DEVELOPMENT_TAB,
           ]
         ),
     ],
 
-    ["/api/save", saveEntry],
+    [
+      "/api/save",
+
+      (body) =>
+        sessionOperationQueue(
+          () => saveEntry(body)
+        ),
+    ],
 
     ["/api/sessions", listSessions],
-
     ["/api/analysis", getAnalysis],
 
-    ["/api/analyze", analyze],
-
-    /*
-     * All standard session mutations must use
-     * the same outer queue as live mutations.
-     */
-
     [
-      "/api/session/start",
-      (body) => sessions.start(body),
-    ],
+      "/api/analyze",
 
-    [
-      "/api/session/get",
-      (body) => sessions.get(body),
-    ],
-
-    [
-      "/api/session/resume",
-      (body) => sessions.resume(body),
-    ],
-
-    [
-      "/api/session/list",
-      (body) => sessions.list(body),
-    ],
-
-    [
-      "/api/session/save",
-      (body) => sessions.save(body),
-    ],
-
-    [
-      "/api/session/finish",
-      (body) => sessions.finish(body),
-    ],
-
-    [
-      "/api/session/reopen",
-      (body) => sessions.reopen(body),
+      () => {
+        throw httpError(
+          410,
+          "Legacy analysis is read-only. Use OpenAI analysis."
+        );
+      },
     ],
 
     [
@@ -808,33 +743,45 @@ function createRoutes(
       generateSessionAnalysis,
     ],
 
-    /*
-     * Phase 3 live observation.
-     */
-
-    [
-      "/api/live/open",
-      (body) => live.open(body),
-    ],
-
-    [
-      "/api/live/check",
-      (body) => live.check(body),
-    ],
-
-    [
-      "/api/live/timeline",
-      (body) => live.timeline(body),
-    ],
-
-    [
-      "/api/live/finish",
-      (body) => live.finish(body),
-    ],
+    ["/api/ai/overview", analysisOverview],
+    ["/api/ai/preview", previewAnalysis],
+    ["/api/ai/generate", generateAnalysis],
+    ["/api/ai/legacy", legacyArchive],
   ]);
+
+  for (const operation of [
+    "start",
+    "get",
+    "resume",
+    "list",
+    "save",
+    "finish",
+    "reopen",
+  ]) {
+    routes.set(
+      `/api/session/${operation}`,
+
+      (body) => sessions[operation](body)
+    );
+  }
+
+  for (const operation of [
+    "open",
+    "check",
+    "timeline",
+    "finish",
+  ]) {
+    routes.set(
+      `/api/live/${operation}`,
+
+      (body) => live[operation](body)
+    );
+  }
+
+  return routes;
 }
 
-/* ---------- HTTP request helpers ---------- */
+/* ---------- Request body ---------- */
 
 async function readBody(req, maximumBytes) {
   const declaredLength = Number(
@@ -845,10 +792,7 @@ async function readBody(req, maximumBytes) {
     Number.isFinite(declaredLength) &&
     declaredLength > maximumBytes
   ) {
-    throw httpError(
-      413,
-      "Request too large."
-    );
+    throw httpError(413, "Request too large.");
   }
 
   const chunks = [];
@@ -859,10 +803,7 @@ async function readBody(req, maximumBytes) {
     size += chunk.length;
 
     if (size > maximumBytes) {
-      throw httpError(
-        413,
-        "Request too large."
-      );
+      throw httpError(413, "Request too large.");
     }
 
     chunks.push(chunk);
@@ -876,10 +817,7 @@ async function readBody(req, maximumBytes) {
   try {
     body = JSON.parse(text || "{}");
   } catch {
-    throw httpError(
-      400,
-      "Invalid JSON request."
-    );
+    throw httpError(400, "Invalid JSON request.");
   }
 
   if (
@@ -887,16 +825,13 @@ async function readBody(req, maximumBytes) {
     typeof body !== "object" ||
     Array.isArray(body)
   ) {
-    throw httpError(
-      400,
-      "Invalid request body."
-    );
+    throw httpError(400, "Invalid request body.");
   }
 
   return body;
 }
 
-/* ---------- HTTP response helpers ---------- */
+/* ---------- Responses ---------- */
 
 function send(
   res,
@@ -907,11 +842,17 @@ function send(
 ) {
   res.writeHead(status, {
     "Content-Type": contentType,
+
     "Cache-Control": "no-store",
+
     "X-Content-Type-Options": "nosniff",
+
     "Referrer-Policy": "same-origin",
+
     "X-Frame-Options": "DENY",
-    "Cross-Origin-Resource-Policy": "same-origin",
+
+    "Cross-Origin-Resource-Policy":
+      "same-origin",
 
     "Permissions-Policy":
       "camera=(), microphone=(), geolocation=()",
@@ -935,17 +876,23 @@ function sendJSON(
   );
 }
 
-/* ---------- HTTP server factory ---------- */
+/* ---------- Server ---------- */
 
 export function createAppServer(options = {}) {
-  const password = options.password ?? PASSWORD;
+  const password =
+    options.password ?? PASSWORD;
 
   const routes = createRoutes(
     options.sessionService ?? queuedSessionService,
-    options.liveService ?? liveService
+    options.liveService ?? liveService,
+    options.dashboardService ?? loadDashboard,
+    options.deleteSessionService ?? deleteActiveSession,
+    options.developmentService ?? loadDevelopment,
+    options.developmentSaveService ?? saveDevelopment
   );
 
-  const logErrors = options.logErrors !== false;
+  const logErrors =
+    options.logErrors !== false;
 
   const server = http.createServer(
     async (req, res) => {
@@ -963,28 +910,23 @@ export function createAppServer(options = {}) {
           req.method === "GET" ||
           req.method === "HEAD";
 
-        /*
-         * Public liveness endpoint.
-         * No spreadsheet reads or private data.
-         */
-
-        if (readOnly && pathname === "/healthz") {
+        if (
+          readOnly &&
+          pathname === "/healthz"
+        ) {
           return sendJSON(
             res,
             200,
+
             {
               ok: true,
               service: "learning4kids",
               version: VERSION,
             },
+
             req.method === "HEAD"
           );
         }
-
-        /*
-         * All registered API routes require
-         * authentication when configured.
-         */
 
         if (routes.has(pathname)) {
           if (req.method !== "POST") {
@@ -1005,14 +947,12 @@ export function createAppServer(options = {}) {
             );
           }
 
-          const contentType =
+          const type =
             req.headers["content-type"] || "";
 
           if (
-            contentType
-              .split(";")[0]
-              .trim()
-              .toLowerCase() !== "application/json"
+            type.split(";")[0].trim().toLowerCase() !==
+            "application/json"
           ) {
             throw httpError(
               415,
@@ -1044,17 +984,8 @@ export function createAppServer(options = {}) {
 
           const result = await handler(body);
 
-          return sendJSON(
-            res,
-            200,
-            result
-          );
+          return sendJSON(res, 200, result);
         }
-
-        /*
-         * Only explicitly registered static
-         * files are available to the browser.
-         */
 
         if (readOnly && STATIC.has(pathname)) {
           const [filename, contentType] =
@@ -1064,11 +995,11 @@ export function createAppServer(options = {}) {
             new URL(filename, import.meta.url)
           );
 
-          if (
-            contentType === HTML &&
-            NAVIGATION_PAGES.has(pathname)
-          ) {
-            content = addNavigation(content);
+          if (contentType === HTML) {
+            content = addNavigation(
+              content,
+              pathname
+            );
           }
 
           return send(
@@ -1123,24 +1054,20 @@ export function createAppServer(options = {}) {
         return sendJSON(
           res,
           status,
-          {
-            error: publicMessage,
-          }
+          { error: publicMessage }
         );
       }
     }
   );
 
   server.requestTimeout = 180000;
-
   server.headersTimeout = 30000;
-
   server.keepAliveTimeout = 5000;
 
   return server;
 }
 
-/* ---------- Production startup ---------- */
+/* ---------- Startup ---------- */
 
 function start() {
   validateConfiguration();
@@ -1149,47 +1076,29 @@ function start() {
 
   server.listen(PORT, HOST, () => {
     console.log("");
+    console.log("Learning4Kids Football Development");
+    console.log("----------------------------------");
 
-    console.log(
-      `Learning4Kids Dashboard v${VERSION}`
-    );
-
-    console.log(
-      "------------------------------------"
-    );
-
-    console.log(
-      `Dashboard: http://${HOST}:${PORT}`
-    );
-
-    console.log(
-      `Sessions:  http://${HOST}:${PORT}/sessions`
-    );
-
-    console.log(
-      `Live:      http://${HOST}:${PORT}/live`
-    );
-
-    console.log(
-      `Guide:     http://${HOST}:${PORT}/guide`
-    );
-
-    console.log(
-      `Analysis:  http://${HOST}:${PORT}/analysis`
-    );
-
-    console.log(
-      `Health:    http://${HOST}:${PORT}/healthz`
-    );
+    for (const [name, path] of [
+      ["Overview", "/overview"],
+      ["Dashboard", "/dashboard"],
+      ["Google Forms", "/forms"],
+      ["Sessions", "/sessions"],
+      ["Live", "/live"],
+      ["Guide", "/guide"],
+      ["OpenAI", "/analysis"],
+      ["Health", "/healthz"],
+    ]) {
+      console.log(
+        `${name}: http://${HOST}:${PORT}${path}`
+      );
+    }
 
     console.log("");
   });
 
   server.on("error", (error) => {
-    console.error(
-      "HTTP server error:",
-      error.message
-    );
+    console.error("HTTP server error:", error.message);
 
     process.exitCode = 1;
   });
@@ -1203,15 +1112,9 @@ function start() {
 
     shuttingDown = true;
 
-    console.log(
-      `${signal} received. Closing HTTP server…`
-    );
+    console.log(`${signal} received. Closing server…`);
 
     const timeout = setTimeout(() => {
-      console.error(
-        "Shutdown timeout reached."
-      );
-
       server.closeAllConnections();
 
       process.exit(1);
@@ -1226,31 +1129,15 @@ function start() {
         console.error(error.message);
 
         process.exitCode = 1;
-
-        return;
       }
-
-      console.log("HTTP server closed.");
     });
 
     server.closeIdleConnections();
   }
 
-  process.once(
-    "SIGTERM",
-    () => shutdown("SIGTERM")
-  );
-
-  process.once(
-    "SIGINT",
-    () => shutdown("SIGINT")
-  );
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
 }
-
-/*
- * Importing this file from automated tests
- * does not start a production server.
- */
 
 const isMain = Boolean(
   process.argv[1] &&
@@ -1262,10 +1149,7 @@ if (isMain) {
   try {
     start();
   } catch (error) {
-    console.error(
-      "Startup failed:",
-      error.message
-    );
+    console.error("Startup failed:", error.message);
 
     process.exitCode = 1;
   }
