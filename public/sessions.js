@@ -1,27 +1,22 @@
-/**
- * Learning4Kids
- */
-
 import {
-  SESSION_VERSION,
   SESSION_TYPES,
-  SESSION_LIMITS,
   OPPONENT_LEVELS,
   PLAYING_POSITIONS,
   VIDEO_ANALYSIS_OPTIONS,
+  SESSION_VERSION,
   createSessionId,
   createRequestId,
   createSessionDraft,
   createObservationDraft,
+  prepareSessionInformation,
   sessionDraftKey,
   localSessionDate,
-  prepareSessionInformation,
   isValidSessionId,
   isValidObservationId,
+  isValidRequestId,
 } from "/shared/session.js";
 
 import {
-  ALL_SKILLS,
   getSkillById,
   getSkillLevels,
   searchSkills,
@@ -37,32 +32,40 @@ import {
 } from "/shared/scoring.js";
 
 import {
-  hasObservation,
   MAX_ACTIONS,
   MAX_NOTES_LENGTH,
+  hasObservation,
 } from "/shared/observation.js";
 
 import {
-  sessionApi,
-} from "/session-api.js";
+  guideDrafts,
+  importGuideDraft,
+  confirmGuideImports,
+  oldLiveDraft,
+  recoverOldLiveDraft,
+  confirmLiveRecovery,
+  downloadJSON,
+  downloadOldDrafts,
+} from "/draft-recovery.js";
 
-/* ---------- DOM helpers ---------- */
+import {
+  api,
+} from "/api.js";
 
-const $ = (id) =>
-  document.getElementById(id);
+/* ---------- Helpers ---------- */
+
+const $ = (id) => document.getElementById(id);
 
 const esc = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
-
-    (character) =>
-      ({
-        "&": "&amp;",
-        "<": "&lt;",
-        ">": "&gt;",
-        '"': "&quot;",
-        "'": "&#39;",
-      })[character]
+    (character) => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    })[character]
   );
 
 const rich = (value) =>
@@ -71,245 +74,300 @@ const rich = (value) =>
     "<b>$1</b>"
   );
 
-const formatNumber = (value) =>
+const number = (value) =>
   Number.isFinite(value)
-    ? String(roundNumber(value, 2))
+    ? roundNumber(value, 2)
     : "–";
 
-function formatTime(value) {
-  if (!value) {
-    return "";
-  }
+const NEW_KEY = "learning4kids:new-session:v1";
 
-  const date = new Date(value);
-
-  return Number.isFinite(date.getTime())
-    ? date.toLocaleString()
-    : String(value);
-}
-
-function metric(label, value, main = false) {
-  return `
-    <div class="metric${main ? " main" : ""}">
-      <span>${esc(label)}</span>
-      <strong>${esc(value)}</strong>
-    </div>
-  `;
-}
-
-function showMessage(kind, text) {
-  $("message").hidden = false;
-
-  $("message").className =
-    `message ${kind}`;
-
-  $("message").textContent = text;
-}
-
-function clearMessage() {
-  $("message").hidden = true;
-
-  $("message").textContent = "";
-}
-
-function scrollTop() {
-  window.scrollTo({
-    top: 0,
-
-    behavior: "instant",
-  });
-}
-
-/* ---------- State ---------- */
-
-const NEW_DRAFT_KEY =
-  "learning4kids:new-session:v1";
+const form = $("informationForm");
 
 let session = null;
-
 let draft = null;
-
-let activeSkillId = null;
-
-let activeTab = "information";
-
-let historyItems = [];
-
-let historicalMode = false;
-
-let busy = false;
-
-let dirty = false;
-
-let conflict = false;
-
-let storageFailed = false;
-
-let storageBlocked = false;
-
 let pending = null;
+let items = [];
+let dirty = false;
+let busy = false;
+let conflict = false;
+let storageFailed = false;
+let activeTab = "information";
+let storageSnapshot = null;
+let storageKey = null;
 
-let analysisView = null;
+function message(text = "", kind = "ok") {
+  $("message").textContent = text;
 
-let currentView = "history";
+  $("message").className = `message ${kind}`;
 
-let newSessionMode = false;
-
-/* ---------- Browser storage ---------- */
-
-function storageWarning(text) {
-  storageFailed = true;
-
-  $("storageWarning").hidden = false;
-
-  $("storageWarning").textContent = text;
+  $("message").hidden = !text;
 }
 
-function storageRead(key) {
+function warning(text) {
+  $("storageWarning").textContent = text;
+
+  $("storageWarning").hidden = false;
+}
+
+function showView(view) {
+  for (const name of ["history", "editor", "legacy"]) {
+    $(`${name}View`).hidden = name !== view;
+  }
+
+  window.scrollTo(0, 0);
+}
+
+function editable() {
+  return Boolean(
+    draft &&
+    !busy &&
+    !pending &&
+    !conflict &&
+    (!session || session.status === "active")
+  );
+}
+
+function controls() {
+  const locked = !editable();
+
+  const finished = session?.status === "finished";
+
+  for (const id of [
+    "newBtn",
+    "historyBtn",
+    "activeBtn",
+    "refreshBtn",
+    "backBtn",
+  ]) {
+    $(id).disabled = busy;
+  }
+
+  $("historyList").inert = busy;
+
+  $("informationFields").disabled = locked;
+
+  $("createBtn").hidden = Boolean(session);
+
+  $("createBtn").disabled = locked;
+
+  $("editorTabs").hidden = !session;
+
+  $("sessionActions").hidden = !session;
+
+  $("skillSelector").hidden = locked;
+
+  $("saveBtn").hidden = finished;
+  $("finishBtn").hidden = finished;
+  $("reviewBtn").hidden = finished;
+
+  $("saveBtn").disabled = locked;
+  $("finishBtn").disabled = locked;
+  $("reviewBtn").disabled = busy;
+
+  $("reopenBtn").hidden = !finished;
+
+  $("reopenBtn").disabled =
+    busy || conflict || Boolean(pending);
+
+  $("analysisLink").hidden = !finished;
+
+  $("recoveryPanel").hidden = !pending && !conflict;
+
+  $("retryBtn").hidden = !pending || conflict;
+
+  $("retryBtn").disabled = busy;
+
+  $("reloadBtn").disabled = busy;
+  $("downloadBtn").disabled = busy;
+
+  $("recoveryText").textContent = conflict
+    ? "Your local draft conflicts with saved data. Download it before reloading."
+    : "The previous save was not confirmed. Retry the original request.";
+
+  $("draftStatus").textContent =
+    busy
+      ? "Working…"
+      : conflict
+        ? "Draft conflict"
+        : pending
+          ? "Save not confirmed"
+          : dirty
+            ? storageFailed
+              ? "Unsaved · storage unavailable"
+              : "Unsaved · draft on device"
+            : session
+              ? "✓ Saved"
+              : "New session";
+
+  $("draftStatus").classList.toggle(
+    "dirty",
+    dirty || conflict || Boolean(pending)
+  );
+
+  document.querySelectorAll("[data-tab]")
+    .forEach((button) => {
+      button.disabled = busy;
+    });
+
+  $("skillCards").querySelectorAll("button, textarea")
+    .forEach((element) => {
+      element.disabled = locked;
+    });
+
+  if (draft && activeTab === "skills") {
+    for (const id of draft.selectedSkillIds) {
+      updateCard(id);
+    }
+  }
+}
+
+async function run(operation) {
+  if (busy) {
+    return;
+  }
+
+  busy = true;
+
+  controls();
+
+  message("Loading…", "warn");
+
+  try {
+    await operation();
+  } catch (error) {
+    message(error.message || "Operation failed.", "err");
+
+    window.scrollTo(0, 0);
+  } finally {
+    busy = false;
+
+    controls();
+  }
+}
+
+/* ---------- Draft storage ---------- */
+
+function readLocal(key) {
   try {
     return localStorage.getItem(key);
   } catch {
-    storageWarning(
-      "Browser storage is unavailable. Keep this page open until your changes are saved."
+    storageFailed = true;
+
+    warning(
+      "Browser storage is unavailable. Save before leaving."
     );
 
     return null;
   }
 }
 
-function storageWrite(key, value) {
-  try {
-    localStorage.setItem(
-      key,
-      JSON.stringify(value)
-    );
-
-    return true;
-  } catch {
-    storageWarning(
-      "The local draft could not be saved. Keep this page open and save to Google Sheets."
-    );
-
-    return false;
-  }
-}
-
-function storageRemove(key) {
-  try {
-    localStorage.removeItem(key);
-
-    return true;
-  } catch {
-    storageWarning(
-      "The saved local draft could not be removed."
-    );
-
-    return false;
-  }
-}
-
-function draftStorageKey() {
-  if (!draft) {
-    return null;
-  }
-
-  return newSessionMode
-    ? NEW_DRAFT_KEY
-    : sessionDraftKey(draft.sessionId);
-}
-
-function validateStoredDraft(
-  value,
-  expectedId = null
-) {
+function validDraft(value, expectedId) {
   if (
     !value ||
     value.version !== SESSION_VERSION ||
     !isValidSessionId(value.sessionId) ||
-    (
-      expectedId &&
-      value.sessionId !== expectedId
-    ) ||
+    (expectedId && value.sessionId !== expectedId) ||
     !Number.isSafeInteger(value.baseRevision) ||
     value.baseRevision < 0 ||
     !value.information ||
-    typeof value.information !== "object" ||
     !value.observations ||
-    typeof value.observations !== "object" ||
-    Array.isArray(value.observations) ||
     !Array.isArray(value.selectedSkillIds) ||
-    !Array.isArray(value.deletedObservationIds)
-  ) {
-    return false;
-  }
-
-  if (
-    value.selectedSkillIds.length >
-      SESSION_LIMITS.observations ||
+    !Array.isArray(value.deletedObservationIds) ||
+    !value.deletedObservationIds.every(isValidObservationId) ||
     new Set(value.selectedSkillIds).size !==
-      value.selectedSkillIds.length
-  ) {
-    return false;
-  }
-
-  if (
-    !value.deletedObservationIds.every(
-      isValidObservationId
-    )
-  ) {
-    return false;
-  }
-
-  if (
+      value.selectedSkillIds.length ||
     Object.keys(value.observations).length !==
       value.selectedSkillIds.length
   ) {
     return false;
   }
 
-  for (const id of value.selectedSkillIds) {
-    const item = value.observations[id];
-
+  return value.selectedSkillIds.every((id) => {
     const skill = getSkillById(id);
 
-    if (
-      !skill ||
-      !item ||
-      item.skillId !== id ||
-      item.source !== skill.source ||
-      !isValidObservationId(item.observationId) ||
-      !Array.isArray(item.taps) ||
-      !item.taps.every(isValidActionPoint) ||
-      item.taps.length > MAX_ACTIONS ||
-      typeof item.notes !== "string" ||
-      item.notes.length > MAX_NOTES_LENGTH
-    ) {
-      return false;
-    }
-  }
+    const item = value.observations[id];
 
-  return true;
+    return (
+      skill &&
+      item &&
+      item.skillId === id &&
+      item.source === skill.source &&
+      isValidObservationId(item.observationId) &&
+      Array.isArray(item.taps) &&
+      item.taps.length <= MAX_ACTIONS &&
+      item.taps.every(isValidActionPoint) &&
+      typeof item.notes === "string" &&
+      item.notes.length <= MAX_NOTES_LENGTH
+    );
+  });
 }
 
-function readDraft(key, expectedId = null) {
-  const raw = storageRead(key);
-
-  if (raw === null) {
-    return null;
+function persist() {
+  if (!draft || conflict || !storageKey) {
+    return false;
   }
 
   try {
-    const stored = JSON.parse(raw);
+    const current = localStorage.getItem(storageKey);
 
-    if (
-      !validateStoredDraft(
-        stored.draft,
-        expectedId
-      )
-    ) {
-      throw new Error(
-        "Invalid draft format."
+    if (current !== storageSnapshot) {
+      conflict = true;
+
+      warning(
+        "This draft changed in another browser tab."
       );
+
+      controls();
+
+      return false;
+    }
+
+    const raw = JSON.stringify({
+      draft,
+      pending,
+      dirty,
+    });
+
+    localStorage.setItem(storageKey, raw);
+
+    storageSnapshot = raw;
+
+    storageFailed = false;
+
+    return true;
+  } catch {
+    storageFailed = true;
+
+    warning(
+      "Could not store this draft locally. Download it before leaving."
+    );
+
+    return false;
+  }
+}
+
+function changed() {
+  dirty = true;
+
+  persist();
+
+  controls();
+}
+
+function restoreDraft(key, expectedId = null) {
+  storageKey = key;
+
+  storageSnapshot = readLocal(key);
+
+  if (storageSnapshot === null) {
+    return;
+  }
+
+  try {
+    const stored = JSON.parse(storageSnapshot);
+
+    if (!validDraft(stored.draft, expectedId)) {
+      throw new Error();
     }
 
     if (
@@ -318,431 +376,141 @@ function readDraft(key, expectedId = null) {
         !["start", "save", "finish", "reopen"]
           .includes(stored.pending.operation) ||
         stored.pending.body?.sessionId !==
-          stored.draft.sessionId
+          stored.draft.sessionId ||
+        !isValidRequestId(stored.pending.body?.requestId)
       )
     ) {
-      throw new Error(
-        "Invalid pending request."
-      );
+      throw new Error();
     }
 
-    return stored;
+    draft = stored.draft;
+
+    dirty = Boolean(stored.dirty);
+
+    pending = stored.pending ?? null;
+
+    if (
+      session &&
+      !pending &&
+      (
+        session.revision !== draft.baseRevision ||
+        (session.status === "finished" && dirty)
+      )
+    ) {
+      conflict = true;
+    }
   } catch {
-    storageBlocked = true;
+    conflict = true;
 
-    storageWarning(
-      "An existing draft could not be read. It has not been overwritten. Back up your browser storage before continuing."
+    warning(
+      "An existing draft could not be read. " +
+      "Download the original backup before reloading."
     );
-
-    return null;
   }
 }
 
-function persistDraft() {
-  if (
-    !draft ||
-    storageBlocked ||
-    conflict
-  ) {
-    return false;
-  }
+function resetState() {
+  session = null;
+  draft = null;
+  pending = null;
+  dirty = false;
+  conflict = false;
+  storageSnapshot = null;
+  storageKey = null;
+  storageFailed = false;
 
-  draft.draftUpdatedAt =
-    new Date().toISOString();
-
-  const key = draftStorageKey();
-
-  const saved = storageWrite(
-    key,
-
-    {
-      draft,
-
-      activeSkillId,
-
-      pending,
-
-      dirty,
-    }
-  );
-
-  updateDraftStatus();
-
-  return saved;
+  $("storageWarning").hidden = true;
 }
 
-function markDirty() {
-  dirty = true;
-
-  persistDraft();
-
-  updateDraftStatus();
-}
-
-function updateDraftStatus() {
-  const element = $("draftStatus");
-
-  element.classList.toggle(
-    "dirty",
-    dirty || Boolean(pending) || conflict
-  );
-
-  if (busy) {
-    element.textContent = "Working…";
-  } else if (conflict) {
-    element.textContent = "⚠ Draft conflict";
-  } else if (pending) {
-    element.textContent = "⚠ Save not confirmed";
-  } else if (storageFailed && dirty) {
-    element.textContent = "⚠ Local storage warning";
-  } else if (dirty) {
-    element.textContent =
-      "● Unsaved · draft on device";
-  } else if (session) {
-    element.textContent =
-      "✓ Saved to Google Sheets";
-  } else {
-    element.textContent = "New session";
-  }
-}
-
-/* ---------- View management ---------- */
-
-function showView(view) {
-  currentView = view;
-
-  $("historyView").hidden =
-    view !== "history";
-
-  $("editorView").hidden =
-    view !== "editor";
-
-  $("legacyView").hidden =
-    view !== "legacy";
-}
-
-function editable() {
-  return (
-    !busy &&
-    !pending &&
-    !conflict &&
-    !storageBlocked &&
-    (
-      newSessionMode ||
-      session?.status === "active"
-    )
-  );
-}
-
-function updateControls() {
-  const locked = !editable();
-
-  $("newBtn").disabled = busy;
-
-  $("historyBtn").disabled = busy;
-
-  $("legacyBtn").disabled = busy;
-
-  $("refreshBtn").disabled = busy;
-
-  $("informationFields").disabled = locked;
-
-  $("startBtn").disabled = locked;
-
-  $("startBtn").hidden = !newSessionMode;
-
-  $("pendingPanel").hidden = !pending;
-
-  $("conflictPanel").hidden = !conflict;
-
-  $("retryBtn").disabled =
-    busy || conflict;
-
-  $("checkServerBtn").disabled = busy;
-
-  $("reloadBtn").disabled = busy;
-
-  $("sessionActions").hidden =
-    newSessionMode || !session;
-
-  $("reviewBtn").hidden =
-    session?.status === "finished";
-
-  $("reviewBtn").disabled =
-    busy || Boolean(pending) || conflict;
-
-  $("saveBtn").hidden =
-    session?.status === "finished";
-
-  $("saveBtn").disabled = locked;
-
-  $("finishBtn").hidden =
-    session?.status === "finished";
-
-  $("finishBtn").disabled = locked;
-
-  $("reopenBtn").hidden =
-    session?.status !== "finished";
-
-  $("reopenBtn").disabled =
-    busy ||
-    Boolean(pending) ||
-    conflict ||
-    storageBlocked;
-
-  $("skillSelector").hidden = locked;
-
-  $("analyzeBtn").disabled =
-    busy ||
-    session?.status !== "finished" ||
-    conflict ||
-    Boolean(pending);
-
-  $("analysisRefreshBtn").disabled =
-    busy || !session;
-
-  document
-    .querySelectorAll("[data-tab]")
-    .forEach((button) => {
-      button.disabled =
-        busy ||
-        (
-          newSessionMode &&
-          button.dataset.tab !== "information"
-        );
-    });
-
-  document
-    .querySelectorAll(
-      "#skillEditor button, " +
-      "#skillEditor textarea, " +
-      "#reviewContent button"
-    )
-    .forEach((element) => {
-      element.disabled = locked;
-    });
-
-  $("historyList")
-    .querySelectorAll("button")
-    .forEach((button) => {
-      button.disabled = busy;
-    });
-
-  updateDraftStatus();
-
-  if (activeTab === "skills") {
-    updateCounter();
-  }
-}
-
-async function run(
-  operation,
-  message = "Loading…"
-) {
-  if (busy) {
-    return;
-  }
-
-  busy = true;
-
-  clearMessage();
-
-  $("loading").textContent = message;
-
-  $("loading").hidden = false;
-
-  updateControls();
-
-  try {
-    await operation();
-  } catch (error) {
-    showMessage(
-      "err",
-
-      error.message ||
-      "The operation failed."
-    );
-
-    scrollTop();
-  } finally {
-    busy = false;
-
-    $("loading").hidden = true;
-
-    updateControls();
-  }
-}
-
-function canNavigate() {
+function canLeave() {
   if (busy) {
     return false;
   }
 
-  if (
-    currentView === "editor" &&
-    storageFailed &&
-    (dirty || pending)
-  ) {
-    return window.confirm(
-      "Your local changes may not be saved. Leave this session anyway?"
+  if (storageFailed && (dirty || pending)) {
+    return confirm(
+      "Your draft is not stored locally. Leave anyway?"
     );
   }
 
   return true;
 }
 
-function selectTab(tab) {
-  if (
-    newSessionMode &&
-    tab !== "information"
-  ) {
-    return;
-  }
+/* ---------- Information ---------- */
 
-  activeTab = tab;
+function options(name, values, empty = true) {
+  const select = form.elements.namedItem(name);
 
-  for (const name of [
-    "information",
-    "skills",
-    "review",
-    "analysis",
-  ]) {
-    $(`${name}Tab`).hidden =
-      name !== tab;
-  }
-
-  document
-    .querySelectorAll("[data-tab]")
-    .forEach((button) => {
-      const selected =
-        button.dataset.tab === tab;
-
-      button.classList.toggle(
-        "active",
-        selected
-      );
-
-      button.setAttribute(
-        "aria-pressed",
-        String(selected)
-      );
-    });
-
-  if (tab === "skills") {
-    renderSkills();
-  }
-
-  if (tab === "review") {
-    renderReview();
-  }
-
-  if (tab === "analysis") {
-    renderAnalysis();
-  }
-
-  updateControls();
-}
-
-/* ---------- Session information ---------- */
-
-const form = $("informationForm");
-
-function fillOptions(
-  name,
-  options,
-  empty = true
-) {
-  const field = form.elements.namedItem(
-    name
-  );
-
-  field.replaceChildren();
+  select.replaceChildren();
 
   if (empty) {
-    field.add(
-      new Option("–", "")
-    );
+    select.add(new Option("–", ""));
   }
 
-  for (const value of options) {
-    field.add(
-      new Option(
-        String(value),
-        String(value)
-      )
-    );
+  for (const value of values) {
+    select.add(new Option(String(value), String(value)));
   }
 }
 
 function initializeForm() {
-  fillOptions(
-    "type",
-    SESSION_TYPES
-  );
-
-  fillOptions(
-    "opponentLevel",
-    OPPONENT_LEVELS
-  );
-
-  fillOptions(
-    "videoAnalysis",
-    VIDEO_ANALYSIS_OPTIONS
-  );
-
-  fillOptions(
-    "playerRating",
-    [1, 2, 3, 4, 5]
-  );
-
-  fillOptions(
-    "playerEnjoyment",
-    [1, 2, 3, 4, 5]
-  );
+  options("type", SESSION_TYPES, false);
+  options("opponentLevel", OPPONENT_LEVELS);
+  options("videoAnalysis", VIDEO_ANALYSIS_OPTIONS);
+  options("playerRating", [1, 2, 3, 4, 5]);
+  options("playerEnjoyment", [1, 2, 3, 4, 5]);
 
   $("positions").innerHTML =
     PLAYING_POSITIONS.map(
-      (position) => `
-        <option value="${esc(position)}"></option>
-      `
+      (position) => `<option value="${esc(position)}"></option>`
     ).join("");
 }
 
 function renderForm() {
-  if (!draft) {
-    return;
-  }
-
   for (const field of form.elements) {
     if (
       field.name &&
-      Object.hasOwn(
-        draft.information,
-        field.name
-      )
+      Object.hasOwn(draft.information, field.name)
     ) {
-      field.value =
-        draft.information[field.name] ?? "";
+      field.value = draft.information[field.name] ?? "";
     }
   }
 }
 
-function updateInformation(event) {
-  if (!editable() || !draft) {
+function heading() {
+  const info = draft.information;
+
+  const status = session?.status ?? "draft";
+
+  $("sessionTitle").textContent =
+    info.title || info.type || "New session";
+
+  $("sessionSubtitle").textContent = [
+    info.date,
+    info.type,
+    info.opponent,
+    info.position,
+  ].filter(Boolean).join(" · ");
+
+  $("sessionBadge").className = `badge ${status}`;
+
+  $("sessionBadge").textContent =
+    status === "draft"
+      ? "New session"
+      : status === "active"
+        ? "Active"
+        : "Finished";
+}
+
+form.oninput = (event) => {
+  if (!editable()) {
     return;
   }
 
   const field = event.target;
 
-  if (!field.name) {
-    return;
-  }
-
   if (
-    !Object.hasOwn(
-      draft.information,
-      field.name
-    )
+    !field.name ||
+    !Object.hasOwn(draft.information, field.name)
   ) {
     return;
   }
@@ -753,890 +521,237 @@ function updateInformation(event) {
     "playerEnjoyment",
   ].includes(field.name);
 
-  draft.information[field.name] =
-    numeric
-      ? field.value === ""
-        ? null
-        : Number(field.value)
-      : field.value;
+  draft.information[field.name] = numeric
+    ? field.value === ""
+      ? null
+      : Number(field.value)
+    : field.value;
 
-  markDirty();
+  changed();
 
-  renderHeading();
-}
+  heading();
+};
 
-function validateInformation() {
-  try {
-    return prepareSessionInformation(
-      draft.information
-    );
-  } catch (error) {
-    selectTab("information");
+/* ---------- Session editor ---------- */
 
-    showMessage(
-      "err",
-      error.message
-    );
+function tab(name) {
+  activeTab = name;
 
-    scrollTop();
-
-    return null;
+  for (const item of ["information", "skills", "review"]) {
+    $(`${item}Tab`).hidden = item !== name;
   }
+
+  document.querySelectorAll("[data-tab]")
+    .forEach((button) => {
+      const selected = button.dataset.tab === name;
+
+      button.classList.toggle("active", selected);
+
+      button.setAttribute(
+        "aria-pressed",
+        String(selected)
+      );
+    });
+
+  if (name === "skills") {
+    renderSkills();
+  }
+
+  if (name === "review") {
+    renderReview();
+  }
+
+  controls();
 }
 
-function renderHeading() {
-  if (!draft) {
+function newSession() {
+  if (!canLeave()) {
     return;
   }
 
-  const information = draft.information;
+  resetState();
 
-  const status = newSessionMode
-    ? "draft"
-    : session.status;
-
-  $("sessionBadge").className =
-    `badge ${status}`;
-
-  $("sessionBadge").textContent =
-    status === "draft"
-      ? "New session"
-      : status === "active"
-        ? "Active"
-        : "Finished";
-
-  $("sessionTitle").textContent =
-    information.title ||
-    information.type ||
-    "New session";
-
-  $("sessionSubtitle").textContent = [
-    information.date,
-
-    information.type,
-
-    information.opponent,
-
-    information.position,
-
-    session
-      ? `Revision ${session.revision}`
-      : "",
-  ].filter(Boolean).join(" · ");
-
-  updateDraftStatus();
-}
-
-/* ---------- New session ---------- */
-
-function freshDraft() {
-  return {
-    version: SESSION_VERSION,
-
-    sessionId: createSessionId(),
-
-    baseRevision: 0,
-
-    information:
-      prepareSessionInformation({
-        date: localSessionDate(),
-
-        type: "Training",
-      }),
-
-    observations: {},
-
-    selectedSkillIds: [],
-
-    deletedObservationIds: [],
-
-    draftUpdatedAt:
-      new Date().toISOString(),
-  };
-}
-
-function resetEditorState() {
-  session = null;
-
-  draft = null;
-
-  activeSkillId = null;
-
-  dirty = false;
-
-  pending = null;
-
-  conflict = false;
-
-  analysisView = null;
-
-  storageBlocked = false;
-
-  newSessionMode = false;
-}
-
-function openNewSession() {
-  if (!canNavigate()) {
-    return;
-  }
-
-  resetEditorState();
-
-  clearMessage();
-
-  newSessionMode = true;
-
-  const stored = readDraft(
-    NEW_DRAFT_KEY
-  );
-
-  if (stored) {
-    if (
-      stored.pending ||
-      window.confirm(
-        "Resume your unfinished new-session form?"
-      )
-    ) {
-      draft = stored.draft;
-
-      pending = stored.pending ?? null;
-
-      dirty = Boolean(stored.dirty);
-    } else {
-      storageRemove(NEW_DRAFT_KEY);
-
-      draft = freshDraft();
-    }
-  } else {
-    draft = freshDraft();
-  }
-
-  showView("editor");
-
-  renderForm();
-
-  renderHeading();
-
-  selectTab("information");
-
-  scrollTop();
-}
-
-/* ---------- Load an existing session ---------- */
-
-function installSession(
-  loaded,
-  restoreDraft = true
-) {
-  resetEditorState();
-
-  session = loaded;
+  message();
 
   draft = {
-    ...createSessionDraft(loaded),
+    version: SESSION_VERSION,
+    sessionId: createSessionId(),
+    baseRevision: 0,
 
+    information: prepareSessionInformation({
+      date: localSessionDate(),
+      type: "Training",
+    }),
+
+    observations: {},
+    selectedSkillIds: [],
     deletedObservationIds: [],
   };
 
-  if (restoreDraft) {
-    const stored = readDraft(
-      sessionDraftKey(loaded.sessionId),
+  restoreDraft(NEW_KEY);
 
-      loaded.sessionId
-    );
-
-    if (stored) {
-      draft = stored.draft;
-
-      pending = stored.pending ?? null;
-
-      dirty = Boolean(stored.dirty);
-
-      activeSkillId =
-        stored.activeSkillId ?? null;
-
-      if (
-        draft.baseRevision !== loaded.revision &&
-        !pending
-      ) {
-        conflict = true;
-
-        showMessage(
-          "warn",
-          "Your local draft is based on an older session revision."
-        );
-      }
-
-      if (
-        loaded.status === "finished" &&
-        dirty &&
-        !pending
-      ) {
-        conflict = true;
-      }
-    }
+  if (dirty && !pending) {
+    message("Your unfinished session form was restored.", "warn");
   }
 
-  if (
-    !draft.selectedSkillIds.includes(
-      activeSkillId
-    )
-  ) {
-    activeSkillId =
-      draft.selectedSkillIds[0] ?? null;
-  }
+  history.replaceState(null, "", "/sessions?new=1");
 
   showView("editor");
 
   renderForm();
 
-  renderHeading();
+  heading();
 
-  selectTab(
-    loaded.status === "finished"
+  tab("information");
+}
+
+function installSession(saved, restore = true) {
+  resetState();
+
+  session = saved;
+
+  draft = {
+    ...createSessionDraft(saved),
+    deletedObservationIds: [],
+  };
+
+  storageKey = sessionDraftKey(saved.sessionId);
+
+  if (restore) {
+    restoreDraft(storageKey, saved.sessionId);
+  } else {
+    storageSnapshot = readLocal(storageKey);
+
+    if (storageSnapshot !== null) {
+      conflict = true;
+
+      warning(
+        "A separate local draft exists. Download it before continuing."
+      );
+    }
+  }
+
+  history.replaceState(
+    null,
+    "",
+    `/sessions?sessionId=${encodeURIComponent(saved.sessionId)}`
+  );
+
+  showView("editor");
+
+  renderForm();
+
+  heading();
+
+  tab(
+    saved.status === "finished"
       ? "review"
       : "skills"
   );
 }
 
 async function openSession(id) {
-  if (!canNavigate()) {
+  if (!canLeave() || !isValidSessionId(id)) {
     return;
   }
 
-  await run(
-    async () => {
-      const result =
-        await sessionApi.resume(id);
-
-      installSession(result.session);
-
-      scrollTop();
-    },
-
-    "Loading session…"
-  );
-}
-
-/* ---------- Build save payload ---------- */
-
-function observationsForSave() {
-  const observations = [];
-
-  const savedIds = new Set(
-    session.observations.map(
-      (item) => item.observationId
-    )
-  );
-
-  for (const id of draft.selectedSkillIds) {
-    const item = draft.observations[id];
-
-    if (
-      !hasObservation(
-        item.taps,
-        item.notes
-      )
-    ) {
-      if (savedIds.has(item.observationId)) {
-        throw new Error(
-          `${getSkillById(id).name} is empty. ` +
-          "Enter actions or notes, or explicitly remove the observation."
-        );
-      }
-
-      continue;
-    }
-
-    observations.push({
-      observationId:
-        item.observationId,
-
-      source: item.source,
-
-      skillId: item.skillId,
-
-      taps: [...item.taps],
-
-      notes: item.notes,
-    });
-  }
-
-  return observations;
-}
-
-function createSaveBody(information) {
-  return {
-    sessionId: session.sessionId,
-
-    requestId: createRequestId(),
-
-    expectedRevision: draft.baseRevision,
-
-    information,
-
-    observations: observationsForSave(),
-
-    deletedObservationIds: [
-      ...draft.deletedObservationIds,
-    ],
-  };
-}
-
-/* ---------- Save and retry ---------- */
-
-async function submitPending() {
-  if (!pending) {
-    return;
-  }
-
-  const sent = pending;
-
-  const previousKey = draftStorageKey();
-
-  const previouslySelected =
-    activeSkillId;
-
-  const emptySelections =
-    sent.operation === "save"
-      ? draft.selectedSkillIds
-        .map(
-          (id) => draft.observations[id]
-        )
-        .filter(
-          (item) =>
-            !hasObservation(
-              item.taps,
-              item.notes
-            )
-        )
-      : [];
-
-  try {
-    const result = await sessionApi[
-      sent.operation
-    ](
-      sent.body
+  await run(async () => {
+    const result = await api(
+      "/api/session/get",
+      { sessionId: id }
     );
 
     if (
-      result.session.sessionId !==
-      sent.body.sessionId
+      !result.ok ||
+      result.session?.sessionId !== id
     ) {
-      throw new Error(
-        "Unexpected session confirmation."
-      );
+      throw new Error("Invalid session response.");
     }
 
-    storageRemove(previousKey);
+    installSession(result.session);
 
-    pending = null;
-
-    installSession(
-      result.session,
-      false
+    message(
+      dirty ? "Local session draft restored." : "",
+      "warn"
     );
-
-    if (
-      sent.operation === "save" &&
-      result.session.status === "active"
-    ) {
-      for (const item of emptySelections) {
-        if (
-          !draft.observations[item.skillId]
-        ) {
-          draft.observations[item.skillId] =
-            item;
-
-          draft.selectedSkillIds.push(
-            item.skillId
-          );
-        }
-      }
-
-      if (
-        draft.selectedSkillIds.includes(
-          previouslySelected
-        )
-      ) {
-        activeSkillId = previouslySelected;
-      }
-
-      if (emptySelections.length) {
-        persistDraft();
-      }
-
-      selectTab("skills");
-    }
-
-    if (sent.operation === "start") {
-      selectTab("skills");
-    }
-
-    if (sent.operation === "finish") {
-      selectTab("review");
-    }
-
-    if (sent.operation === "reopen") {
-      selectTab("skills");
-    }
-
-    const messages = {
-      start: "Session started.",
-
-      save: "All observations and session information saved.",
-
-      finish: "Session saved and finished.",
-
-      reopen: "Session reopened for editing.",
-    };
-
-    showMessage(
-      "ok",
-
-      result.duplicate
-        ? "The previous request was already saved. No duplicate was created."
-        : `✓ ${messages[sent.operation]}`
-    );
-
-    scrollTop();
-  } catch (error) {
-    if (
-      error.status >= 400 &&
-      error.status < 500 &&
-      ![408, 429].includes(error.status)
-    ) {
-      pending = null;
-
-      persistDraft();
-
-      if (error.status === 409) {
-        conflict = true;
-      }
-
-      throw error;
-    }
-
-    persistDraft();
-
-    throw new Error(
-      `Save not confirmed: ${error.message} ` +
-      "Your draft and original request have been retained. Use Retry original request."
-    );
-  }
-}
-
-async function sendMutation(
-  operation,
-  body
-) {
-  if (busy || pending || conflict) {
-    return;
-  }
-
-  pending = {
-    operation,
-
-    body,
-  };
-
-  persistDraft();
-
-  await run(
-    submitPending,
-
-    operation === "finish"
-      ? "Saving and finishing session…"
-      : "Saving session…"
-  );
-}
-
-async function startSession(event) {
-  event.preventDefault();
-
-  if (
-    !newSessionMode ||
-    !editable()
-  ) {
-    return;
-  }
-
-  const information =
-    validateInformation();
-
-  if (!information) {
-    return;
-  }
-
-  await sendMutation(
-    "start",
-
-    {
-      sessionId: draft.sessionId,
-
-      requestId: createRequestId(),
-
-      information,
-    }
-  );
-}
-
-async function saveSession(
-  finish = false
-) {
-  if (
-    !session ||
-    !editable()
-  ) {
-    return;
-  }
-
-  const information =
-    validateInformation();
-
-  if (!information) {
-    return;
-  }
-
-  let body;
-
-  try {
-    body = createSaveBody(
-      information
-    );
-  } catch (error) {
-    showMessage(
-      "err",
-      error.message
-    );
-
-    scrollTop();
-
-    return;
-  }
-
-  if (finish && activeTab !== "review") {
-    selectTab("review");
-
-    showMessage(
-      "warn",
-      "Review your observations and press Finish session again to confirm."
-    );
-
-    scrollTop();
-
-    return;
-  }
-
-  if (finish) {
-    const confirmed = window.confirm(
-      `Save ${body.observations.length} observations and finish this session?\n\n` +
-      "You can reopen it later if corrections are needed."
-    );
-
-    if (!confirmed) {
-      return;
-    }
-  }
-
-  await sendMutation(
-    finish ? "finish" : "save",
-
-    body
-  );
-}
-
-async function reopenSession() {
-  if (
-    busy ||
-    !session ||
-    session.status !== "finished" ||
-    pending ||
-    conflict
-  ) {
-    return;
-  }
-
-  if (
-    !window.confirm(
-      "Reopen this finished session for editing?"
-    )
-  ) {
-    return;
-  }
-
-  await sendMutation(
-    "reopen",
-
-    {
-      sessionId: session.sessionId,
-
-      requestId: createRequestId(),
-
-      expectedRevision: session.revision,
-    }
-  );
-}
-
-/* ---------- Recovery ---------- */
-
-async function checkServer() {
-  if (!draft || busy) {
-    return;
-  }
-
-  await run(
-    async () => {
-      const result = await sessionApi.get(
-        draft.sessionId
-      );
-
-      const remote = result.session;
-
-      showMessage(
-        "warn",
-
-        `Google Sheets contains revision ${remote.revision}, ` +
-        `${remote.observations.length} observations, ` +
-        `status ${remote.status}. ` +
-        "Retry the original request to confirm it, or download your draft before discarding it."
-      );
-
-      if (
-        pending &&
-        remote.revision !== draft.baseRevision
-      ) {
-        $("conflictPanel").hidden = false;
-
-        $("downloadBtn").hidden = false;
-      }
-    },
-
-    "Checking Google Sheets…"
-  );
-}
-
-function downloadDraft() {
-  if (!draft) {
-    return;
-  }
-
-  const blob = new Blob(
-    [
-      JSON.stringify(
-        {
-          draft,
-          pending,
-          activeSkillId,
-        },
-        null,
-        2
-      ),
-    ],
-
-    {
-      type: "application/json",
-    }
-  );
-
-  const url = URL.createObjectURL(blob);
-
-  const link = document.createElement("a");
-
-  link.href = url;
-
-  link.download =
-    `${draft.sessionId}-draft.json`;
-
-  link.click();
-
-  setTimeout(
-    () => URL.revokeObjectURL(url),
-    1000
-  );
-}
-
-async function discardAndReload() {
-  if (!draft || busy) {
-    return;
-  }
-
-  if (
-    !window.confirm(
-      "Discard the local draft and load Google Sheets instead?"
-    )
-  ) {
-    return;
-  }
-
-  const id = draft.sessionId;
-
-  const key = draftStorageKey();
-
-  await run(
-    async () => {
-      const result = await sessionApi.get(
-        id
-      );
-
-      if (!storageRemove(key)) {
-        throw new Error(
-          "The local draft could not be removed."
-        );
-      }
-
-      installSession(
-        result.session,
-        false
-      );
-
-      showMessage(
-        "ok",
-        "Loaded the latest saved session."
-      );
-    },
-
-    "Reloading session…"
-  );
+  });
 }
 
 /* ---------- Skill selection ---------- */
 
-function skillLabel(skill) {
-  return skill.source === "weekly"
-    ? `Weekly · ${skill.name}`
-    : `${skill.section} · ${skill.name}`;
-}
-
-function updateAvailableSkills() {
+function availableSkills() {
   if (!draft) {
     return;
   }
 
   const source = $("skillSource").value;
 
-  const query = $("skillSearch").value;
-
   const sources = source === "all"
     ? ["weekly", "monthly"]
     : [source];
 
-  const available = sources
-    .flatMap(
-      (item) => searchSkills(item, query)
-    )
-    .filter(
-      (skill) =>
-        !draft.selectedSkillIds.includes(
-          skill.id
-        )
-    );
+  const query = $("skillSearch").value;
+
+  const skills = sources
+    .flatMap((item) => searchSkills(item, query))
+    .filter((skill) => !draft.observations[skill.id]);
 
   const select = $("availableSkills");
 
   select.replaceChildren();
 
-  const groups = new Map();
-
-  for (const skill of available) {
-    const groupName =
-      skill.source === "weekly"
-        ? "Weekly"
-        : `Monthly · ${skill.section}`;
-
-    if (!groups.has(groupName)) {
-      const group =
-        document.createElement("optgroup");
-
-      group.label = groupName;
-
-      groups.set(groupName, group);
-
-      select.appendChild(group);
-    }
-
-    const option = new Option(
-      skill.name,
-
-      skill.id
-    );
-
-    groups.get(groupName)
-      .appendChild(option);
-  }
-
-  if (!available.length) {
+  for (const skill of skills) {
     select.add(
       new Option(
-        "No matching skills",
-        ""
+        `${skill.section} · ${skill.name}`,
+        skill.id
       )
     );
   }
 
-  $("addSkillBtn").disabled =
-    !editable() || !available.length;
+  if (!skills.length) {
+    select.add(new Option("No matching skills", ""));
+  }
+
+  $("addSkillBtn").disabled = !skills.length;
 }
 
 function addSkill(id, render = true) {
   if (
     !editable() ||
     !session ||
-    !getSkillById(id)
+    !getSkillById(id) ||
+    draft.observations[id]
   ) {
     return;
   }
 
-  if (draft.observations[id]) {
-    activeSkillId = id;
-
-    if (render) {
-      renderSkills();
-    }
-
-    return;
-  }
-
-  const existing = session.observations.find(
+  const saved = session.observations.find(
     (item) => item.skillId === id
   );
 
-  if (
-    existing &&
-    draft.deletedObservationIds.includes(
-      existing.observationId
-    )
-  ) {
+  if (saved) {
     draft.deletedObservationIds =
       draft.deletedObservationIds.filter(
-        (item) =>
-          item !== existing.observationId
+        (item) => item !== saved.observationId
       );
 
     draft.observations[id] = {
-      observationId:
-        existing.observationId,
-
-      skillId: existing.skillId,
-
-      source: existing.source,
-
-      taps: [...existing.taps],
-
-      notes: existing.notes,
+      observationId: saved.observationId,
+      skillId: id,
+      source: saved.source,
+      taps: [...saved.taps],
+      notes: saved.notes,
     };
   } else {
-    draft.observations[id] =
-      createObservationDraft(id);
+    draft.observations[id] = createObservationDraft(id);
   }
 
-  draft.selectedSkillIds.push(id);
-
-  activeSkillId = id;
-
-  markDirty();
+  draft.selectedSkillIds.unshift(id);
 
   if (render) {
+    changed();
+
     renderSkills();
   }
 }
@@ -1646,1047 +761,968 @@ function addFavourites() {
     return;
   }
 
-  let ids = [];
-
   try {
-    ids = JSON.parse(
-      storageRead("guideFavourites") ||
-      "[]"
+    const ids = JSON.parse(
+      localStorage.getItem("guideFavourites") || "[]"
     );
+
+    if (!Array.isArray(ids) || !ids.length) {
+      message(
+        "Add favourites in the Skill Guide first.",
+        "warn"
+      );
+
+      return;
+    }
+
+    for (const id of ids) {
+      addSkill(id, false);
+    }
+
+    changed();
+
+    renderSkills();
   } catch {
-    ids = [];
+    message("Could not read favourite skills.", "err");
   }
-
-  if (!Array.isArray(ids)) {
-    ids = [];
-  }
-
-  const valid = ids.filter(
-    (id) => Boolean(getSkillById(id))
-  );
-
-  if (!valid.length) {
-    showMessage(
-      "warn",
-      "No favourite skills found. Add favourites in the skill guide first."
-    );
-
-    scrollTop();
-
-    return;
-  }
-
-  for (const id of valid) {
-    addSkill(id, false);
-  }
-
-  renderSkills();
 }
 
 function removeSkill(id) {
-  if (
-    !editable() ||
-    !draft.observations[id]
-  ) {
+  if (!editable()) {
     return;
   }
 
   const item = draft.observations[id];
 
-  const skill = getSkillById(id);
-
-  const saved = session.observations.some(
-    (observation) =>
-      observation.observationId ===
-        item.observationId
-  );
-
-  const confirmed = window.confirm(
-    saved
-      ? `Mark "${skill.name}" for deletion?\n\n` +
-        "The saved observation will be soft-deleted when you save the session."
-      : `Remove "${skill.name}" and its unsaved actions and notes?`
-  );
-
-  if (!confirmed) {
+  if (!item) {
     return;
   }
 
-  if (
-    saved &&
-    !draft.deletedObservationIds.includes(
-      item.observationId
-    )
-  ) {
-    draft.deletedObservationIds.push(
-      item.observationId
-    );
+  const skill = getSkillById(id);
+
+  if (!confirm(`Remove ${skill.name} and its observations?`)) {
+    return;
+  }
+
+  const saved = session.observations.some(
+    (observation) =>
+      observation.observationId === item.observationId
+  );
+
+  if (saved) {
+    draft.deletedObservationIds.push(item.observationId);
   }
 
   delete draft.observations[id];
 
+  if (draft.guideImports) {
+    delete draft.guideImports[id];
+  }
+
   draft.selectedSkillIds =
-    draft.selectedSkillIds.filter(
-      (skillId) => skillId !== id
-    );
+    draft.selectedSkillIds.filter((value) => value !== id);
 
-  if (activeSkillId === id) {
-    activeSkillId =
-      draft.selectedSkillIds[0] ?? null;
-  }
-
-  markDirty();
-
-  renderSkills();
-
-  if (activeTab === "review") {
-    renderReview();
-  }
-}
-
-function renderSelectedSkills() {
-  $("selectedSkills").innerHTML =
-    draft.selectedSkillIds.map((id) => {
-      const skill = getSkillById(id);
-
-      const item = draft.observations[id];
-
-      const hasData = hasObservation(
-        item.taps,
-        item.notes
-      );
-
-      return `
-        <button
-          type="button"
-          data-select-skill="${esc(id)}"
-          class="${id === activeSkillId ? "active" : ""}
-                 ${hasData ? "recorded" : ""}"
-          aria-pressed="${id === activeSkillId}"
-        >
-          ${hasData ? "✓ " : ""}
-          ${esc(skillLabel(skill))}
-          (${item.taps.length})
-        </button>
-      `;
-    }).join("");
-}
-
-function selectSkill(id) {
-  if (
-    busy ||
-    !draft?.observations[id]
-  ) {
-    return;
-  }
-
-  activeSkillId = id;
-
-  if (editable()) {
-    persistDraft();
-  }
+  changed();
 
   renderSkills();
 }
 
-/* ---------- Skill observation editor ---------- */
+/* ---------- Manual skill cards ---------- */
 
-function renderSkills() {
-  if (!draft || !session) {
-    return;
-  }
+function skillCard(id) {
+  const skill = getSkillById(id);
 
-  updateAvailableSkills();
+  const item = draft.observations[id];
 
-  renderSelectedSkills();
+  const finished = session.status === "finished";
 
-  const root = $("skillEditor");
-
-  if (!activeSkillId) {
-    root.innerHTML = `
-      <div class="card empty">
-        Select a weekly or monthly skill to start recording.
-      </div>
-    `;
-
-    return;
-  }
-
-  const skill = getSkillById(
-    activeSkillId
-  );
-
-  const item =
-    draft.observations[activeSkillId];
-
-  if (!skill || !item) {
-    return;
-  }
-
-  root.innerHTML = `
-    <section class="card">
+  return `
+    <section
+      class="card review-observation ${skill.source}"
+      data-card="${esc(id)}"
+    >
 
       <div class="skill-name">
 
         <div>
 
           <div class="skill-section">
-            ${esc(skill.source)}
-            ·
-            ${esc(skill.section)}
+            ${esc(skill.source)} · ${esc(skill.section)}
           </div>
 
           <h2>${esc(skill.name)}</h2>
 
         </div>
 
-        ${
-          session.status === "active"
-            ? `
-              <button
-                type="button"
-                class="danger"
-                data-remove="${esc(skill.id)}"
-              >
-                Remove
-              </button>
-            `
-            : ""
-        }
+        ${!finished
+          ? `
+            <button class="danger" data-remove>
+              Remove
+            </button>
+          `
+          : ""}
 
       </div>
 
-      ${
-        skill.note
-          ? `
-            <div class="skill-note">
-              ${rich(skill.note)}
-            </div>
-          `
-          : ""
-      }
+      <details>
 
-      <details open>
+        <summary>📖 Scoring descriptions</summary>
 
-        <summary>
-          📖 Scoring descriptions
-        </summary>
+        ${skill.note
+          ? `<p class="skill-note">${rich(skill.note)}</p>`
+          : ""}
 
-        ${getSkillLevels(skill.id).map(
-          ({ points, description }) => `
-            <div class="rubric-item c${points}">
-              <strong>${points} points:</strong>
-              ${rich(description)}
-            </div>
-          `
-        ).join("")}
+        ${getSkillLevels(id).map((level) => `
+          <div class="rubric-item c${level.points}">
+            <strong>${level.points}:</strong>
+            ${rich(level.description)}
+          </div>
+        `).join("")}
 
       </details>
 
-    </section>
+      <p data-summary class="subtle"></p>
 
-    <section class="card">
+      ${!finished
+        ? `
+          <div class="tap-grid">
 
-      <div class="section-heading">
+            ${[0, 1, 2, 3].map((point) => `
+              <button
+                type="button"
+                class="c${point}"
+                data-point="${point}"
+              >
+                ${point}
+                <small data-count="${point}"></small>
+              </button>
+            `).join("")}
 
-        <h3>⚽ Record actions</h3>
+          </div>
 
-        <span
-          id="counterTotal"
-          class="badge"
-        ></span>
+          <div class="counter-controls">
 
-      </div>
-
-      <div class="tap-grid">
-
-        ${[0, 1, 2, 3].map(
-          (point) => `
-            <button
-              type="button"
-              class="c${point}"
-              data-point="${point}"
-            >
-              ${point}
-              <small id="count${point}"></small>
+            <button data-undo>
+              ↶ Undo
             </button>
-          `
-        ).join("")}
 
-      </div>
+            <button data-reset>
+              Reset actions
+            </button>
 
-      <div
-        id="counterMetrics"
-        class="metrics"
-      ></div>
+          </div>
+        `
+        : ""}
 
-      <div
-        id="counterCoverage"
-        class="coverage"
-      ></div>
+      <label>
 
-      <div
-        id="counterHistory"
-        class="action-history"
-      ></div>
+        Observation notes
 
-      <div class="counter-controls">
+        <textarea
+          data-notes
+          rows="3"
+          maxlength="${MAX_NOTES_LENGTH}"
+          placeholder="Add an observation…"
+          ${finished ? "disabled" : ""}
+        >${esc(item.notes)}</textarea>
 
-        <button
-          type="button"
-          id="undoAction"
-        >
-          ↶ Undo last
-        </button>
-
-        <button
-          type="button"
-          id="resetActions"
-          class="danger"
-        >
-          Reset actions
-        </button>
-
-      </div>
-
-      <div
-        id="counterLimit"
-        class="message warn"
-        hidden
-      ></div>
-
-    </section>
-
-    <section class="card">
-
-      <h3>📝 Observation notes</h3>
-
-      <textarea
-        id="observationNotes"
-        rows="5"
-        maxlength="${MAX_NOTES_LENGTH}"
-        placeholder="Describe specific situations…"
-      >${esc(item.notes)}</textarea>
-
-      <p
-        id="observationHint"
-        class="subtle"
-      ></p>
+      </label>
 
     </section>
   `;
-
-  $("observationNotes").disabled =
-    !editable();
-
-  const removeButton =
-    root.querySelector("[data-remove]");
-
-  if (removeButton) {
-    removeButton.disabled = !editable();
-  }
-
-  updateCounter();
 }
 
-function updateCounter() {
-  if (
-    !draft ||
-    !activeSkillId ||
-    !$("counterMetrics")
-  ) {
-    return;
-  }
-
-  const item =
-    draft.observations[activeSkillId];
+function updateCard(id) {
+  const item = draft?.observations[id];
 
   if (!item) {
     return;
   }
 
-  const st = calculateStatistics(
-    item.taps
+  const card = $("skillCards").querySelector(
+    `[data-card="${CSS.escape(id)}"]`
   );
 
-  const score = scoreForSource(
-    item.source,
-    st
-  );
-
-  $("counterTotal").textContent =
-    `${st.actions} actions`;
-
-  for (const point of [0, 1, 2, 3]) {
-    $(`count${point}`).textContent =
-      `${st.counts[point]} recorded`;
+  if (!card) {
+    return;
   }
 
-  $("counterMetrics").innerHTML = [
-    metric(
-      "Percentage",
+  const st = calculateStatistics(item.taps);
 
-      formatPercentage(st.percentage),
+  const score = scoreForSource(item.source, st);
 
-      true
-    ),
+  const maximum = item.source === "weekly" ? 3 : 5;
 
-    metric(
-      item.source === "weekly"
-        ? "Weekly average (0–3)"
-        : "Monthly rating (1–5)",
+  card.querySelector("[data-summary]").textContent =
+    st.actions
+      ? [
+        `${st.actions} actions`,
+        formatPercentage(st.percentage),
+        `${number(score)}/${maximum}`,
+        st.coverage.label,
+      ].join(" · ")
+      : item.notes.trim()
+        ? "Notes only · no score"
+        : "No observations yet";
 
-      formatNumber(score),
+  for (const point of [0, 1, 2, 3]) {
+    const count = card.querySelector(
+      `[data-count="${point}"]`
+    );
 
-      true
-    ),
+    if (count) {
+      count.textContent = `${st.counts[point]} recorded`;
+    }
+  }
 
-    metric(
-      "Points",
-      `${st.points} / ${st.maxPoints}`
-    ),
-
-    metric(
-      "3-point actions",
-      formatPercentage(st.highQualityRate)
-    ),
-
-    metric(
-      "At least 2 points",
-      formatPercentage(st.atLeastTwoRate)
-    ),
-
-    metric(
-      "0-point actions",
-      formatPercentage(st.zeroPointRate)
-    ),
-
-    metric(
-      "Below 2 points",
-      formatPercentage(st.belowTwoRate)
-    ),
-
-    metric(
-      "Average",
-      formatNumber(st.average)
-    ),
-
-    metric(
-      "Variation (SD)",
-      formatNumber(st.standardDeviation)
-    ),
-  ].join("");
-
-  $("counterCoverage").style.borderLeft =
-    `4px solid ${st.coverage.color}`;
-
-  $("counterCoverage").innerHTML = `
-    <strong>
-      ${esc(st.coverage.label)}
-    </strong>
-
-    · ${esc(st.consistency.label)}
-
-    <br>
-
-    ${esc(st.consistency.description)}
-
-    <br>
-
-    <span class="subtle">
-      Coverage describes observation volume,
-      not statistical confidence.
-    </span>
-  `;
-
-  $("counterHistory").innerHTML =
-    item.taps.slice(-30).map(
-      (point) => `
-        <span class="c${point}">
-          ${point}
-        </span>
-      `
-    ).join("");
-
-  $("undoAction").disabled =
-    !editable() ||
-    !item.taps.length;
-
-  $("resetActions").disabled =
-    !editable() ||
-    !item.taps.length;
-
-  $("skillEditor")
-    .querySelectorAll("[data-point]")
+  card.querySelectorAll("[data-point]")
     .forEach((button) => {
       button.disabled =
         !editable() ||
         item.taps.length >= MAX_ACTIONS;
     });
 
-  $("counterLimit").hidden =
-    item.taps.length < MAX_ACTIONS;
+  for (const selector of ["[data-undo]", "[data-reset]"]) {
+    const button = card.querySelector(selector);
 
-  $("counterLimit").textContent =
-    `Maximum ${MAX_ACTIONS} actions reached.`;
+    if (button) {
+      button.disabled = !editable() || !item.taps.length;
+    }
+  }
 
-  $("observationHint").textContent =
-    `${item.notes.length} / ${MAX_NOTES_LENGTH} characters · ` +
-    (
-      !item.taps.length &&
-      item.notes.trim()
-        ? "Notes only · no score"
-        : "Actions or notes are required for saving."
-    );
+  const remove = card.querySelector("[data-remove]");
+
+  if (remove) {
+    remove.disabled = !editable();
+  }
+
+  card.querySelector("[data-notes]").disabled = !editable();
 }
 
-function recordAction(point) {
+function renderSkills() {
+  if (!session || !draft) {
+    return;
+  }
+
+  availableSkills();
+
+  renderImports();
+
+  $("skillCards").innerHTML =
+    draft.selectedSkillIds.length
+      ? draft.selectedSkillIds.map(skillCard).join("")
+      : `
+        <section class="card empty">
+          Add a weekly or monthly skill.
+          <br><br>
+          You can enter scores, notes or both.
+        </section>
+      `;
+
+  for (const id of draft.selectedSkillIds) {
+    updateCard(id);
+  }
+}
+
+$("skillCards").onclick = (event) => {
+  if (!editable()) {
+    return;
+  }
+
+  const card = event.target.closest("[data-card]");
+
+  const button = event.target.closest("button");
+
+  if (!card || !button || button.disabled) {
+    return;
+  }
+
+  const id = card.dataset.card;
+
+  const item = draft.observations[id];
+
+  if (button.hasAttribute("data-remove")) {
+    removeSkill(id);
+
+    return;
+  }
+
+  if (button.dataset.point !== undefined) {
+    const point = Number(button.dataset.point);
+
+    if (
+      isValidActionPoint(point) &&
+      item.taps.length < MAX_ACTIONS
+    ) {
+      item.taps.push(point);
+    }
+  } else if (button.hasAttribute("data-undo")) {
+    item.taps.pop();
+  } else if (button.hasAttribute("data-reset")) {
+    if (!confirm("Reset actions? Notes will be kept.")) {
+      return;
+    }
+
+    item.taps = [];
+  } else {
+    return;
+  }
+
+  changed();
+
+  updateCard(id);
+};
+
+$("skillCards").oninput = (event) => {
   if (
     !editable() ||
-    !activeSkillId ||
-    !isValidActionPoint(point)
+    !event.target.hasAttribute("data-notes")
   ) {
     return;
   }
 
-  const item =
-    draft.observations[activeSkillId];
+  const id = event.target.closest("[data-card]").dataset.card;
 
-  if (
-    !item ||
-    item.taps.length >= MAX_ACTIONS
-  ) {
+  draft.observations[id].notes = event.target.value;
+
+  changed();
+
+  updateCard(id);
+};
+
+/* ---------- Old draft recovery ---------- */
+
+function renderImports() {
+  const root = $("draftImports");
+
+  root.replaceChildren();
+
+  if (!session || session.status !== "active") {
     return;
   }
 
-  item.taps.push(point);
+  try {
+    const previous = guideDrafts();
 
-  markDirty();
+    const live = oldLiveDraft(session.sessionId);
 
-  updateCounter();
+    if (!previous.length && !live) {
+      return;
+    }
 
-  renderSelectedSkills();
+    root.innerHTML = `
+      <details style="margin-top:1rem">
+
+        <summary>Recover previous drafts</summary>
+
+        <p class="subtle">
+          Import only drafts belonging to this football event.
+          Original drafts are retained as backups.
+        </p>
+
+        ${previous.map((item) => {
+          const existing = draft.observations[item.skillId];
+
+          const occupied =
+            existing &&
+            hasObservation(existing.taps, existing.notes);
+
+          return `
+            <p>
+              <b>${esc(item.section)} · ${esc(item.name)}</b>
+              <br>
+              ${item.taps.length} actions
+              ${item.notes.trim() ? " · Notes" : ""}
+
+              <button
+                data-import="${esc(item.skillId)}"
+                ${occupied ? "disabled" : ""}
+              >
+                ${occupied ? "Already populated" : "Import"}
+              </button>
+            </p>
+          `;
+        }).join("")}
+
+        ${live
+          ? `
+            <p>
+              An old Live draft exists for this session.
+            </p>
+
+            <button
+              id="recoverLiveBtn"
+              ${live.pending || dirty || draft.recoveredLive
+                ? "disabled"
+                : ""}
+            >
+              Recover observations without timestamps
+            </button>
+
+            ${live.pending
+              ? "<p>Previous save unconfirmed. Check saved data first.</p>"
+              : ""}
+          `
+          : ""}
+
+        <p>
+          <button id="backupBtn">Download original drafts</button>
+        </p>
+
+      </details>
+    `;
+  } catch (error) {
+    warning(error.message);
+
+    root.innerHTML = `
+      <button id="backupBtn">Download original drafts</button>
+    `;
+  }
 }
 
-function undoAction() {
-  if (!editable() || !activeSkillId) {
+$("draftImports").onclick = (event) => {
+  const button = event.target.closest("button");
+
+  if (!button || button.disabled || !editable()) {
     return;
   }
 
-  const item =
-    draft.observations[activeSkillId];
+  try {
+    if (button.id === "backupBtn") {
+      downloadOldDrafts();
 
-  if (!item?.taps.length) {
-    return;
+      return;
+    }
+
+    if (button.id === "recoverLiveBtn") {
+      if (dirty) {
+        throw new Error("Save current changes first.");
+      }
+
+      if (!confirm("Recover the old observations into this session?")) {
+        return;
+      }
+
+      draft = recoverOldLiveDraft(session, draft);
+
+      renderForm();
+    } else if (button.dataset.import) {
+      const item = guideDrafts().find(
+        (entry) => entry.skillId === button.dataset.import
+      );
+
+      if (!item) {
+        throw new Error("Draft no longer available.");
+      }
+
+      if (!confirm(`Import ${item.name} into this session?`)) {
+        return;
+      }
+
+      const saved = session.observations.find(
+        (entry) => entry.skillId === item.skillId
+      );
+
+      if (
+        saved &&
+        draft.deletedObservationIds.includes(saved.observationId)
+      ) {
+        throw new Error(
+          "Undo the pending deletion before importing this skill."
+        );
+      }
+
+      importGuideDraft(draft, item);
+    } else {
+      return;
+    }
+
+    changed();
+
+    renderSkills();
+
+    message("Draft imported. Press Save to confirm.");
+  } catch (error) {
+    message(error.message, "err");
   }
-
-  item.taps.pop();
-
-  markDirty();
-
-  updateCounter();
-
-  renderSelectedSkills();
-}
-
-function resetActions() {
-  if (!editable() || !activeSkillId) {
-    return;
-  }
-
-  const item =
-    draft.observations[activeSkillId];
-
-  if (!item?.taps.length) {
-    return;
-  }
-
-  if (
-    !window.confirm(
-      "Reset all actions for this skill? Notes will be kept."
-    )
-  ) {
-    return;
-  }
-
-  item.taps = [];
-
-  markDirty();
-
-  updateCounter();
-
-  renderSelectedSkills();
-}
-
-function updateObservationNotes(value) {
-  if (
-    !editable() ||
-    !activeSkillId
-  ) {
-    return;
-  }
-
-  const item =
-    draft.observations[activeSkillId];
-
-  if (!item) {
-    return;
-  }
-
-  item.notes = value;
-
-  markDirty();
-
-  updateCounter();
-
-  renderSelectedSkills();
-}
+};
 
 /* ---------- Review ---------- */
-
-function statisticsCard(
-  title,
-  observations
-) {
-  const st = aggregateStatistics(
-    observations
-  );
-
-  return `
-    <section class="card">
-
-      <h3>${esc(title)}</h3>
-
-      <div class="metrics">
-
-        ${metric(
-          "Observations",
-          observations.length
-        )}
-
-        ${metric(
-          "Actions",
-          st.actions
-        )}
-
-        ${metric(
-          "Action-weighted percentage",
-          formatPercentage(st.percentage),
-          true
-        )}
-
-      </div>
-
-    </section>
-  `;
-}
-
-function observationCard(item) {
-  const skill = getSkillById(
-    item.skillId
-  );
-
-  const st = calculateStatistics(
-    item.taps
-  );
-
-  const score = scoreForSource(
-    item.source,
-    st
-  );
-
-  const recorded = hasObservation(
-    item.taps,
-    item.notes
-  );
-
-  return `
-    <section
-      class="card review-observation ${item.source}"
-    >
-
-      <div class="review-label">
-        ${esc(item.source)}
-        ·
-        ${esc(skill.section)}
-      </div>
-
-      <h3>${esc(skill.name)}</h3>
-
-      ${
-        recorded
-          ? `
-            <div class="metrics">
-
-              ${metric(
-                "Actions",
-                st.actions
-              )}
-
-              ${metric(
-                "Percentage",
-                formatPercentage(st.percentage)
-              )}
-
-              ${metric(
-                item.source === "weekly"
-                  ? "Average / 3"
-                  : "Rating / 5",
-
-                formatNumber(score)
-              )}
-
-            </div>
-
-            <p class="subtle">
-              ${esc(st.coverage.label)}
-              · ${esc(st.consistency.label)}
-            </p>
-          `
-          : `
-            <p class="subtle">
-              No actions or notes.
-              New empty selections are not saved.
-            </p>
-          `
-      }
-
-      ${
-        item.notes
-          ? `
-            <p class="preserve">${esc(item.notes)}</p>
-          `
-          : ""
-      }
-
-      ${
-        session.status === "active"
-          ? `
-            <div class="row">
-
-              <button
-                type="button"
-                data-edit="${esc(item.skillId)}"
-              >
-                Edit observation
-              </button>
-
-              <button
-                type="button"
-                class="danger"
-                data-remove="${esc(item.skillId)}"
-              >
-                Remove
-              </button>
-
-            </div>
-          `
-          : ""
-      }
-
-    </section>
-  `;
-}
 
 function renderReview() {
   if (!session || !draft) {
     return;
   }
 
-  const information = draft.information;
+  const info = draft.information;
 
-  const selected = draft.selectedSkillIds
-    .map(
-      (id) => draft.observations[id]
-    );
+  const observations = draft.selectedSkillIds
+    .map((id) => draft.observations[id])
+    .filter((item) => hasObservation(item.taps, item.notes));
 
-  const observations = selected.filter(
-    (item) =>
-      hasObservation(
-        item.taps,
-        item.notes
-      )
-  );
-
-  const weekly = observations.filter(
-    (item) => item.source === "weekly"
-  );
-
-  const monthly = observations.filter(
-    (item) => item.source === "monthly"
-  );
-
-  const totalActions = observations.reduce(
-    (sum, item) =>
-      sum + item.taps.length,
-
-    0
-  );
-
-  const deleted = session.observations.filter(
-    (item) =>
-      draft.deletedObservationIds.includes(
-        item.observationId
-      )
-  );
-
-  const details = [
-    ["Date", information.date],
-
-    ["Type", information.type],
-
-    ["Opponent", information.opponent],
-
-    ["Opponent level", information.opponentLevel],
-
-    ["Position", information.position],
-
-    [
-      "Duration",
-
-      information.durationMinutes
-        ? `${information.durationMinutes} minutes`
-        : "",
-    ],
-
-    ["Location", information.location],
-
-    ["Training focus", information.trainingFocus],
-
-    ["Session notes", information.sessionNotes],
-
-    ["Video analysis", information.videoAnalysis],
-
-    ["Video URL", information.videoUrl],
-
-    ["Video notes", information.videoNotes],
-
-    ["Player rating", information.playerRating],
-
-    ["Player enjoyment", information.playerEnjoyment],
-
-    ["Player strengths", information.playerStrengths],
-
-    [
-      "Player improvements",
-      information.playerImprovements,
-    ],
-
-    [
-      "Player reflection",
-      information.playerReflection,
-    ],
+  const fields = [
+    ["Date", info.date],
+    ["Type", info.type],
+    ["Opponent", info.opponent],
+    ["Opponent level", info.opponentLevel],
+    ["Position", info.position],
+    ["Duration", info.durationMinutes
+      ? `${info.durationMinutes} minutes`
+      : ""],
+    ["Location", info.location],
+    ["Training focus", info.trainingFocus],
+    ["General observations", info.sessionNotes],
+    ["Video", info.videoAnalysis],
+    ["Video URL", info.videoUrl],
+    ["Video notes", info.videoNotes],
+    ["Player rating", info.playerRating
+      ? `${info.playerRating}/5`
+      : ""],
+    ["Enjoyment", info.playerEnjoyment
+      ? `${info.playerEnjoyment}/5`
+      : ""],
+    ["Strengths", info.playerStrengths],
+    ["Improvements", info.playerImprovements],
+    ["Reflection", info.playerReflection],
   ];
 
-  $("reviewContent").innerHTML = `
+  let html = `
     <section class="card">
 
-      <h3>📋 Session review</h3>
+      <h2>📋 Session review</h2>
 
-      <div class="metrics">
-
-        ${metric(
-          "Observations",
-          observations.length,
-          true
-        )}
-
-        ${metric(
-          "Total actions",
-          totalActions,
-          true
-        )}
-
-        ${metric(
-          "Notes only",
-
-          observations.filter(
-            (item) => !item.taps.length
-          ).length
-        )}
-
-      </div>
-
-      <p class="subtle">
-        Weekly and monthly results are shown separately.
-        Action totals may include different skills
-        recorded during the same football situation.
-      </p>
-
-      ${details.filter(
-        ([, value]) =>
-          value !== "" &&
-          value != null
-      ).map(
-        ([label, value]) => `
+      ${fields
+        .filter(([, value]) => value != null && value !== "")
+        .map(([label, value]) => `
           <p class="preserve"><b>${esc(label)}:</b> ${esc(value)}</p>
-        `
-      ).join("")}
+        `).join("")}
 
     </section>
-
-    ${
-      weekly.length
-        ? statisticsCard(
-          "Weekly observations",
-          weekly
-        )
-        : ""
-    }
-
-    ${
-      monthly.length
-        ? statisticsCard(
-          "Monthly observations",
-          monthly
-        )
-        : ""
-    }
-
-    ${
-      selected.length
-        ? selected.map(
-          observationCard
-        ).join("")
-        : `
-          <div class="card empty">
-            No skills selected.
-          </div>
-        `
-    }
-
-    ${deleted.map((item) => `
-      <section class="card review-observation deleted">
-
-        <h3>
-          Pending deletion:
-          ${esc(item.skill.name)}
-        </h3>
-
-        <p>
-          This observation will be soft-deleted
-          when the session is saved.
-        </p>
-
-        <button
-          type="button"
-          data-restore="${esc(item.skillId)}"
-        >
-          Undo deletion
-        </button>
-
-      </section>
-    `).join("")}
-
-    ${
-      session.status === "active"
-        ? `
-          <section class="card">
-
-            <p>
-              <b>Save all:</b>
-              Saves changes and keeps the session active.
-            </p>
-
-            <p>
-              <b>Finish session:</b>
-              Saves changes and closes the session.
-            </p>
-
-          </section>
-        `
-        : ""
-    }
   `;
 
-  updateControls();
-}
+  for (const source of ["weekly", "monthly"]) {
+    const selected = observations.filter(
+      (item) => item.source === source
+    );
 
-/* ---------- History ---------- */
+    if (!selected.length) {
+      continue;
+    }
 
-function hasStoredDraft(id) {
-  if (!isValidSessionId(id)) {
-    return false;
+    const total = aggregateStatistics(selected);
+
+    html += `
+      <section class="card review-observation ${source}">
+
+        <h2>
+          ${source === "weekly" ? "Weekly" : "Monthly"} skills
+        </h2>
+
+        <p>
+          ${selected.length} observations
+          · ${total.actions} actions
+          · ${esc(formatPercentage(total.percentage))}
+        </p>
+
+        ${selected.map((item) => {
+          const skill = getSkillById(item.skillId);
+
+          const st = calculateStatistics(item.taps);
+
+          const score = scoreForSource(source, st);
+
+          return `
+            <hr>
+
+            <h3>${esc(skill.name)}</h3>
+
+            <div class="subtle">${esc(skill.section)}</div>
+
+            <p>
+              ${st.actions
+                ? `
+                  ${st.actions} actions
+                  · ${esc(formatPercentage(st.percentage))}
+                  · ${number(score)}/${source === "weekly" ? 3 : 5}
+                `
+                : "Notes only · no score"}
+            </p>
+
+            ${st.actions
+              ? `
+                <p class="subtle">
+                  0 / 1 / 2 / 3 points:
+                  ${st.counts.join(" / ")}
+                </p>
+              `
+              : ""}
+
+            <p class="preserve">${esc(item.notes)}</p>
+          `;
+        }).join("")}
+
+      </section>
+    `;
   }
 
-  return storageRead(
-    sessionDraftKey(id)
-  ) !== null;
+  if (!observations.length) {
+    html += `
+      <section class="card empty">
+        No skill observations recorded.
+      </section>
+    `;
+  }
+
+  if (draft.deletedObservationIds.length) {
+    html += `
+      <section class="card pending">
+
+        <h3>Pending removals</h3>
+
+        ${session.observations
+          .filter((item) =>
+            draft.deletedObservationIds.includes(item.observationId)
+          )
+          .map((item) => `
+            <p>
+              ${esc(getSkillById(item.skillId).name)}
+
+              <button data-restore="${esc(item.skillId)}">
+                Undo removal
+              </button>
+            </p>
+          `).join("")}
+
+      </section>
+    `;
+  }
+
+  $("reviewContent").innerHTML = html;
+
+  $("analysisLink").href =
+    `/analysis?sessionId=${encodeURIComponent(session.sessionId)}`;
 }
 
-function renderHistory() {
-  const query = $("historySearch")
-    .value
-    .trim()
-    .toLowerCase();
+$("reviewContent").onclick = (event) => {
+  const button = event.target.closest("[data-restore]");
 
-  const filter = $("historyFilter").value;
+  if (button && editable()) {
+    addSkill(button.dataset.restore);
 
-  const items = historyItems.filter(
-    (item) => {
-      const searchText = [
-        item.date,
-        item.title,
-        item.type,
-        item.opponent,
-        item.position,
-        item.source,
-        item.status,
-      ].filter(Boolean)
-        .join(" ")
-        .toLowerCase();
+    renderReview();
+  }
+};
 
-      return (
-        searchText.includes(query) &&
-        (
-          historicalMode ||
-          filter === "all" ||
-          item.status === filter
-        )
+/* ---------- Save and finish ---------- */
+
+function saveBody() {
+  const observations = [];
+
+  for (const id of draft.selectedSkillIds) {
+    const item = draft.observations[id];
+
+    if (!hasObservation(item.taps, item.notes)) {
+      const saved = session.observations.some(
+        (entry) => entry.observationId === item.observationId
       );
+
+      if (saved) {
+        throw new Error(
+          `${getSkillById(id).name} is empty. ` +
+          "Add notes or explicitly remove the skill."
+        );
+      }
+
+      continue;
     }
+
+    observations.push({
+      observationId: item.observationId,
+      skillId: item.skillId,
+      source: item.source,
+      taps: [...item.taps],
+      notes: item.notes,
+    });
+  }
+
+  return {
+    sessionId: session.sessionId,
+    requestId: createRequestId(),
+    expectedRevision: draft.baseRevision,
+    information: prepareSessionInformation(draft.information),
+    observations,
+    deletedObservationIds: [...draft.deletedObservationIds],
+  };
+}
+
+async function submitPending() {
+  if (!pending) {
+    return;
+  }
+
+  const sent = pending;
+
+  const originalDraft = draft;
+
+  const key = storageKey;
+
+  const snapshot = storageSnapshot;
+
+  let result;
+
+  try {
+    result = await api(
+      `/api/session/${sent.operation}`,
+      sent.body,
+      { timeout: 120000 }
+    );
+
+    if (
+      result.ok !== true ||
+      result.session?.sessionId !== sent.body.sessionId ||
+      !Number.isSafeInteger(result.session.revision)
+    ) {
+      throw new Error("Invalid save confirmation.");
+    }
+  } catch (error) {
+    const rejected =
+      error.status >= 400 &&
+      error.status < 500 &&
+      ![408, 429].includes(error.status);
+
+    if (rejected) {
+      pending = null;
+
+      persist();
+
+      if (error.status === 409) {
+        conflict = true;
+      }
+
+      throw error;
+    }
+
+    throw new Error(
+      `Save not confirmed. ${error.message} ` +
+      "Retry the original request."
+    );
+  }
+
+  let cleanupWarning = "";
+
+  try {
+    if (localStorage.getItem(key) === snapshot) {
+      localStorage.removeItem(key);
+    } else {
+      cleanupWarning =
+        "A newer local draft was preserved.";
+    }
+
+    if (["save", "finish"].includes(sent.operation)) {
+      confirmGuideImports(originalDraft, result.session);
+
+      confirmLiveRecovery(originalDraft);
+    }
+  } catch {
+    cleanupWarning =
+      "Save confirmed, but local draft cleanup failed. " +
+      "Check saved data before importing again.";
+  }
+
+  pending = null;
+
+  installSession(result.session, false);
+
+  if (
+    sent.operation === "save" &&
+    !conflict
+  ) {
+    for (const id of originalDraft.selectedSkillIds) {
+      const item = originalDraft.observations[id];
+
+      if (
+        !draft.observations[id] &&
+        !hasObservation(item.taps, item.notes)
+      ) {
+        draft.observations[id] = item;
+
+        draft.selectedSkillIds.push(id);
+      }
+    }
+
+    if (
+      draft.selectedSkillIds.length >
+      result.session.observations.length
+    ) {
+      persist();
+    }
+
+    tab("skills");
+  }
+
+  const labels = {
+    start: "Session created.",
+    save: "Session saved. You can continue adding observations.",
+    finish: "Session saved and finished.",
+    reopen: "Session reopened.",
+  };
+
+  message(
+    result.duplicate
+      ? "The original save was already completed."
+      : `✓ ${labels[sent.operation]}`
   );
 
-  $("historyFilter").hidden =
-    historicalMode;
+  if (cleanupWarning) {
+    warning(cleanupWarning);
+  }
+}
 
-  $("historyTitle").textContent =
-    historicalMode
-      ? `Historical sessions (${items.length})`
-      : `Session history (${items.length})`;
+async function mutate(operation, body) {
+  if (busy || pending || conflict) {
+    return;
+  }
 
-  if (!items.length) {
-    $("historyList").innerHTML = `
-      <div class="card empty">
-        ${
-          historicalMode
-            ? "No historical observations found."
-            : "No matching sessions. Start a new session."
-        }
-      </div>
-    `;
+  pending = { operation, body };
+
+  if (!persist()) {
+    pending = null;
+
+    message(
+      "Could not protect the save request locally. " +
+      "Check browser storage before retrying.",
+      "err"
+    );
+
+    controls();
 
     return;
   }
 
-  $("historyList").innerHTML =
-    items.map((item) => {
-      const historical =
-        item.status === "historical";
+  await run(submitPending);
+}
 
-      const title = historical
-        ? `${item.source} · ${item.date}`
-        : item.title ||
-          `${item.type} · ${item.date}`;
+form.onsubmit = async (event) => {
+  event.preventDefault();
 
-      const hasDraft =
-        !historical &&
-        hasStoredDraft(item.sessionId);
+  if (!editable()) {
+    return;
+  }
+
+  if (session) {
+    await save(false);
+
+    return;
+  }
+
+  try {
+    await mutate("start", {
+      sessionId: draft.sessionId,
+      requestId: createRequestId(),
+
+      information: prepareSessionInformation(
+        draft.information
+      ),
+    });
+  } catch (error) {
+    message(error.message, "err");
+  }
+};
+
+async function save(finish = false) {
+  if (!editable() || !session) {
+    return;
+  }
+
+  try {
+    const body = saveBody();
+
+    if (
+      finish &&
+      !confirm(
+        `Finish this session with ${body.observations.length} observations?`
+      )
+    ) {
+      return;
+    }
+
+    await mutate(
+      finish ? "finish" : "save",
+      body
+    );
+  } catch (error) {
+    message(error.message, "err");
+
+    window.scrollTo(0, 0);
+  }
+}
+
+async function reopen() {
+  if (
+    busy ||
+    pending ||
+    conflict ||
+    session?.status !== "finished"
+  ) {
+    return;
+  }
+
+  if (!confirm("Reopen this session for editing?")) {
+    return;
+  }
+
+  await mutate("reopen", {
+    sessionId: session.sessionId,
+    requestId: createRequestId(),
+    expectedRevision: session.revision,
+  });
+}
+
+/* ---------- History ---------- */
+
+function renderHistory() {
+  const query = $("historySearch").value
+    .trim()
+    .toLowerCase();
+
+  const status = $("historyFilter").value;
+
+  const selected = items.filter((item) => {
+    const text = [
+      item.date,
+      item.title,
+      item.type,
+      item.opponent,
+      item.position,
+      item.opponentLevel,
+      item.source,
+      item.status,
+    ].filter(Boolean).join(" ").toLowerCase();
+
+    return (
+      text.includes(query) &&
+      (status === "all" || item.status === status)
+    );
+  });
+
+  $("historyTitle").textContent =
+    `History (${selected.length})`;
+
+  $("historyList").innerHTML = selected.length
+    ? selected.map((item) => {
+      const legacy = item.status === "historical";
+
+      const active = item.status === "active";
+
+      const title = legacy
+        ? `${item.source} · Legacy observations`
+        : item.title || item.type;
+
+      const local = !legacy &&
+        readLocal(sessionDraftKey(item.sessionId)) !== null;
 
       return `
-        <section
-          class="card history-card ${esc(item.status)}"
-        >
+        <section class="card history-card ${esc(item.status)}">
 
           <div class="history-top">
 
@@ -2695,23 +1731,25 @@ function renderHistory() {
               <h3>${esc(title)}</h3>
 
               <div class="subtle">
-
                 ${esc([
                   item.date,
-
                   item.type,
-
                   item.opponent,
-
                   item.position,
+                  item.durationMinutes
+                    ? `${item.durationMinutes} min`
+                    : "",
                 ].filter(Boolean).join(" · "))}
-
               </div>
 
             </div>
 
             <span class="badge ${esc(item.status)}">
-              ${esc(item.status)}
+              ${legacy
+                ? "Legacy · read-only"
+                : active
+                  ? "Active"
+                  : "Finished"}
             </span>
 
           </div>
@@ -2722,508 +1760,316 @@ function renderHistory() {
               ${item.totalObservations} observations
             </span>
 
-            ${
-              historical
-                ? `
-                  <span>
-                    ${item.withNotes} with notes
-                  </span>
-                `
-                : `
-                  <span>
-                    ${item.totalActions} actions
-                  </span>
+            ${legacy
+              ? `<span>${item.withNotes} with notes</span>`
+              : `
+                <span>${item.totalActions} actions</span>
+                <span>${item.weeklyObservations} weekly</span>
+                <span>${item.monthlyObservations} monthly</span>
+              `}
 
-                  <span>
-                    ${item.weeklyObservations} weekly
-                  </span>
-
-                  <span>
-                    ${item.monthlyObservations} monthly
-                  </span>
-                `
-            }
-
-            ${
-              hasDraft
-                ? `
-                  <span class="badge draft">
-                    Local draft
-                  </span>
-                `
-                : ""
-            }
+            ${local
+              ? '<span class="badge draft">Local draft</span>'
+              : ""}
 
           </div>
 
-          ${
-            historical
+          <div class="row">
+
+            ${legacy
               ? `
                 <button
-                  type="button"
-                  data-legacy-date="${esc(item.date)}"
-                  data-legacy-source="${esc(item.source)}"
+                  data-legacy="${esc(item.source)}"
+                  data-date="${esc(item.date)}"
                 >
-                  View historical entries
+                  View observations
                 </button>
               `
               : `
-                <div class="subtle">
-                  Created ${esc(formatTime(item.createdAt))}
-                  · ${esc(item.sessionId.slice(-8))}
-                </div>
-
-                <br>
-
                 <button
-                  type="button"
                   class="primary"
                   data-open="${esc(item.sessionId)}"
                 >
-                  ${
-                    item.status === "active"
-                      ? "Resume session"
-                      : "View session"
-                  }
+                  ${active ? "Open session" : "Review session"}
+                </button>
+              `}
+
+            ${active
+              ? `
+                <button
+                  class="danger"
+                  data-delete="${esc(item.sessionId)}"
+                >
+                  Delete
                 </button>
               `
-          }
+              : ""}
+
+          </div>
 
         </section>
       `;
-    }).join("");
-}
-
-async function loadHistory(
-  historical = false
-) {
-  if (!canNavigate()) {
-    return;
-  }
-
-  await run(
-    async () => {
-      const result = historical
-        ? await sessionApi.historical()
-        : await sessionApi.list();
-
-      historicalMode = historical;
-
-      historyItems = result.sessions;
-
-      $("historySearch").value = "";
-
-      $("historyFilter").value = "all";
-
-      showView("history");
-
-      renderHistory();
-
-      scrollTop();
-    },
-
-    historical
-      ? "Loading historical observations…"
-      : "Loading session history…"
-  );
-}
-
-/* ---------- Historical view ---------- */
-
-async function openHistorical(
-  source,
-  date
-) {
-  await run(
-    async () => {
-      const result =
-        await sessionApi.historicalGet(
-          source,
-          date
-        );
-
-      $("legacyContent").innerHTML = `
-        <section class="card">
-
-          <span class="badge historical">
-            Historical · read-only
-          </span>
-
-          <h2>
-            ${esc(source)}
-            ·
-            ${esc(date)}
-          </h2>
-
-          <p class="subtle">
-            Historical observations have no reliable
-            session IDs. Entries are grouped by source
-            and date and may represent multiple sessions.
-          </p>
-
-          <button
-            type="button"
-            id="backHistorical"
-          >
-            ← Historical sessions
-          </button>
-
-        </section>
-
-        ${result.entries.map(
-          (entry) => `
-            <section class="card">
-
-              <div class="skill-section">
-                ${esc(entry.section)}
-              </div>
-
-              <h3>${esc(entry.skill)}</h3>
-
-              <div class="metrics">
-
-                ${metric(
-                  "Actions",
-                  entry.actions ?? "–"
-                )}
-
-                ${metric(
-                  "Percentage",
-
-                  Number.isFinite(entry.percentage) &&
-                  entry.percentage >= 0 &&
-                  entry.percentage <= 100
-                    ? formatPercentage(
-                      entry.percentage
-                    )
-                    : "–"
-                )}
-
-                ${metric(
-                  "Score",
-                  entry.score ?? "–"
-                )}
-
-              </div>
-
-              <p class="preserve">${esc(
-                entry.notes || "No notes."
-              )}</p>
-
-            </section>
-          `
-        ).join("")}
-
-        ${
-          result.saved?.analysis
-            ? analysisHtml(
-              result.saved.analysis
-            )
-            : ""
-        }
-      `;
-
-      $("backHistorical").onclick =
-        () => loadHistory(true);
-
-      showView("legacy");
-
-      scrollTop();
-    },
-
-    "Loading historical session…"
-  );
-}
-
-/* ---------- AI analysis ---------- */
-
-function analysisList(items) {
-  if (
-    !Array.isArray(items) ||
-    !items.length
-  ) {
-    return `
-      <p class="subtle">
-        Nothing noted.
-      </p>
-    `;
-  }
-
-  return `
-    <ul class="analysis-list">
-
-      ${items.map(
-        (item) => `
-          <li>${esc(item)}</li>
-        `
-      ).join("")}
-
-    </ul>
-  `;
-}
-
-function analysisHtml(analysis) {
-  return `
-    <section class="card">
-
-      <h3>Summary</h3>
-
-      <p class="preserve">${esc(analysis.summary)}</p>
-
-    </section>
-
-    <section class="card analysis-good">
-
-      <h3>💪 Strengths</h3>
-
-      ${analysisList(
-        analysis.strengths
-      )}
-
-    </section>
-
-    <section class="card analysis-improve">
-
-      <h3>🎯 Areas for improvement</h3>
-
-      ${analysisList(
-        analysis.weaknesses
-      )}
-
-    </section>
-
-    <section class="card analysis-focus">
-
-      <div class="review-label">
-        Main focus · next 1–2 weeks
-      </div>
-
-      <h3>
-        ${esc(analysis.main_focus?.area)}
-      </h3>
-
-      <p>
-        ${esc(analysis.main_focus?.why)}
-      </p>
-
-      <p>
-        <b>Try:</b>
-        ${esc(analysis.main_focus?.ideas)}
-      </p>
-
-    </section>
-
-    <section class="card analysis-secondary">
-
-      <div class="review-label">
-        Secondary focus
-      </div>
-
-      <h3>
-        ${esc(analysis.secondary_focus?.area)}
-      </h3>
-
-      <p>
-        ${esc(analysis.secondary_focus?.why)}
-      </p>
-
-      <p>
-        <b>Try:</b>
-        ${esc(analysis.secondary_focus?.ideas)}
-      </p>
-
-    </section>
-  `;
-}
-
-function renderAnalysis() {
-  if (!session) {
-    return;
-  }
-
-  const saved = analysisView?.saved;
-
-  $("analyzeBtn").textContent =
-    saved
-      ? "Generate new analysis"
-      : "Generate analysis";
-
-  if (session.status !== "finished") {
-    $("analysisStatus").innerHTML = `
-      <p class="message warn">
-        Finish this session before generating
-        an AI analysis.
-      </p>
-    `;
-  } else if (analysisView?.stale) {
-    $("analysisStatus").innerHTML = `
-      <p class="message warn">
-        This session has changed since the
-        previous analysis.
-      </p>
-    `;
-  } else {
-    $("analysisStatus").textContent = "";
-  }
-
-  if (!saved) {
-    $("analysisContent").innerHTML = `
+    }).join("")
+    : `
       <section class="card empty">
-        ${
-          analysisView
-            ? "No saved analysis for this session."
-            : "Press Refresh to load analysis history."
-        }
+        No matching sessions.
+      </section>
+    `;
+}
+
+function showRecoveryNotice() {
+  const root = $("recoveryNotice");
+
+  root.replaceChildren();
+
+  try {
+    const count = guideDrafts().length;
+
+    const liveKeys = Object.keys(localStorage)
+      .filter((key) =>
+        key.startsWith("learning4kids:live:v1:") &&
+        localStorage.getItem(
+          `learning4kids:live-recovered:${key.split(":").at(-1)}`
+        ) !== localStorage.getItem(key)
+      );
+
+    if (!count && !liveKeys.length) {
+      return;
+    }
+
+    root.innerHTML = `
+      <section class="card pending">
+
+        <h3>Previous drafts found</h3>
+
+        <p>
+          ${count} Guide drafts
+          · ${liveKeys.length} old Live drafts
+        </p>
+
+        <p>
+          Open the appropriate active session and select
+          Skills → Recover previous drafts.
+        </p>
+
+        <button id="historyBackupBtn">
+          Download backup
+        </button>
+
       </section>
     `;
 
+    $("historyBackupBtn").onclick = downloadOldDrafts;
+  } catch (error) {
+    warning(error.message);
+
+    const button = document.createElement("button");
+
+    button.textContent = "Download original drafts";
+
+    button.onclick = downloadOldDrafts;
+
+    root.appendChild(button);
+  }
+}
+
+async function loadHistory(filter = "all") {
+  if (!canLeave()) {
     return;
   }
 
-  const history = analysisView.history ?? [];
+  await run(async () => {
+    const [normal, legacy] = await Promise.allSettled([
+      api("/api/session/list", { status: "all" }),
 
-  $("analysisContent").innerHTML = `
-    <section class="card">
+      api("/api/session/historical"),
+    ]);
 
-      <div class="subtle">
-
-        Analyzed ${esc(formatTime(saved.analyzedAt))}
-
-        · ${saved.observationCount} observations
-
-        · Revision ${saved.revision}
-
-      </div>
-
-    </section>
-
-    ${analysisHtml(saved.analysis)}
-
-    ${
-      history.length > 1
-        ? `
-          <section class="card">
-
-            <h3>
-              Previous analyses (${history.length - 1})
-            </h3>
-
-            ${history.slice(1).map(
-              (record) => `
-                <details>
-
-                  <summary>
-                    ${esc(formatTime(record.analyzedAt))}
-                    · Revision ${record.revision}
-                  </summary>
-
-                  ${analysisHtml(
-                    record.analysis
-                  )}
-
-                </details>
-              `
-            ).join("")}
-
-          </section>
-        `
-        : ""
+    if (
+      normal.status === "rejected" &&
+      legacy.status === "rejected"
+    ) {
+      throw normal.reason;
     }
-  `;
+
+    resetState();
+
+    const ordinary = normal.status === "fulfilled"
+      ? normal.value.sessions
+      : [];
+
+    const historical = legacy.status === "fulfilled"
+      ? legacy.value.sessions
+      : [];
+
+    items = [...ordinary, ...historical].sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        String(b.createdAt ?? "").localeCompare(
+          String(a.createdAt ?? "")
+        )
+    );
+
+    $("historyFilter").value = filter;
+
+    $("historySearch").value = "";
+
+    history.replaceState(null, "", "/sessions");
+
+    showView("history");
+
+    renderHistory();
+
+    showRecoveryNotice();
+
+    if (normal.status === "rejected") {
+      message("Saved sessions could not be loaded.", "warn");
+    } else if (legacy.status === "rejected") {
+      message("Legacy observations could not be loaded.", "warn");
+    } else {
+      message();
+    }
+  });
 }
 
-async function loadAnalysis() {
-  if (!session || busy) {
+/* ---------- Legacy review ---------- */
+
+async function openLegacy(source, date) {
+  await run(async () => {
+    const result = await api(
+      "/api/session/historical/get",
+      { source, date }
+    );
+
+    $("legacyContent").innerHTML = `
+      <section class="card">
+
+        <span class="badge historical">
+          Legacy observations · read-only
+        </span>
+
+        <h2>${esc(source)} · ${esc(date)}</h2>
+
+        <p class="subtle">
+          Grouped by assessment and date.
+          This may include more than one football event.
+        </p>
+
+      </section>
+
+      ${result.entries.map((item) => `
+        <section class="card">
+
+          <div class="skill-section">
+            ${esc(item.section)}
+          </div>
+
+          <h3>${esc(item.skill)}</h3>
+
+          <p>
+            ${esc(item.type)}
+          </p>
+
+          <p>
+            Actions: ${esc(item.actions ?? "–")}
+            · Score: ${esc(item.score ?? "–")}
+          </p>
+
+          <p class="preserve">${esc(item.notes || "No notes.")}</p>
+
+        </section>
+      `).join("")}
+    `;
+
+    showView("legacy");
+
+    message();
+  });
+}
+
+/* ---------- Delete active session ---------- */
+
+async function deleteSession(id) {
+  const item = items.find(
+    (entry) =>
+      entry.sessionId === id &&
+      entry.status === "active"
+  );
+
+  if (!item || busy) {
     return;
   }
 
-  await run(
-    async () => {
-      analysisView =
-        await sessionApi.analysis(
-          session.sessionId
-        );
+  try {
+    if (
+      localStorage.getItem(sessionDraftKey(id)) !== null ||
+      oldLiveDraft(id)
+    ) {
+      message(
+        "Resolve the local session draft before deleting.",
+        "warn"
+      );
 
-      renderAnalysis();
-    },
+      return;
+    }
+  } catch {
+    message("Unable to verify local drafts.", "err");
 
-    "Loading session analysis…"
-  );
-}
+    return;
+  }
 
-async function generateAnalysis() {
   if (
-    busy ||
-    !session ||
-    session.status !== "finished"
+    !confirm(
+      `Delete ${item.title || item.type} on ${item.date}?\n\n` +
+      "Spreadsheet records will be preserved as deleted records."
+    )
   ) {
     return;
   }
 
-  const force = Boolean(
-    analysisView?.saved
-  );
+  await run(async () => {
+    const result = await api("/api/session/delete", {
+      sessionId: id,
+      requestId: createRequestId(),
+      expectedRevision: item.revision,
+      confirmed: true,
+    });
 
-  const confirmed = window.confirm(
-    "Send this session's observation notes, scores, relevant session information and player reflections to Anthropic for analysis?\n\nAI usage may incur a cost."
-  );
+    if (!result.deleted || result.sessionId !== id) {
+      throw new Error("Deletion was not confirmed.");
+    }
 
-  if (!confirmed) {
-    return;
-  }
+    items = items.filter((entry) => entry.sessionId !== id);
 
-  await run(
-    async () => {
-      analysisView =
-        await sessionApi.analyze(
-          session.sessionId,
+    renderHistory();
 
-          session.revision,
-
-          force
-        );
-
-      renderAnalysis();
-
-      showMessage(
-        "ok",
-
-        analysisView.cached
-          ? "Existing analysis loaded."
-          : "✓ Analysis saved to Session analysis."
-      );
-
-      scrollTop();
-    },
-
-    "Generating AI analysis…"
-  );
+    message("Session deleted.");
+  });
 }
 
-/* ---------- Event listeners ---------- */
+/* ---------- Events ---------- */
 
-$("newBtn").onclick =
-  openNewSession;
+$("newBtn").onclick = newSession;
 
-$("historyBtn").onclick =
-  () => loadHistory(false);
+$("historyBtn").onclick = () => loadHistory("all");
 
-$("legacyBtn").onclick =
-  () => loadHistory(true);
+$("activeBtn").onclick = () => loadHistory("active");
 
-$("refreshBtn").onclick =
-  () => loadHistory(historicalMode);
+$("refreshBtn").onclick = () =>
+  loadHistory($("historyFilter").value);
 
-$("historySearch").oninput =
-  renderHistory;
+$("historySearch").oninput = renderHistory;
 
-$("historyFilter").onchange =
-  renderHistory;
+$("historyFilter").onchange = renderHistory;
+
+$("backBtn").onclick = () => {
+  showView("history");
+
+  message();
+};
 
 $("historyList").onclick = (event) => {
-  const button = event.target.closest(
-    "button"
-  );
+  const button = event.target.closest("button");
 
   if (!button || busy) {
     return;
@@ -3231,247 +2077,139 @@ $("historyList").onclick = (event) => {
 
   if (button.dataset.open) {
     openSession(button.dataset.open);
-
-    return;
-  }
-
-  if (button.dataset.legacyDate) {
-    openHistorical(
-      button.dataset.legacySource,
-
-      button.dataset.legacyDate
+  } else if (button.dataset.legacy) {
+    openLegacy(
+      button.dataset.legacy,
+      button.dataset.date
     );
+  } else if (button.dataset.delete) {
+    deleteSession(button.dataset.delete);
   }
 };
 
-form.addEventListener(
-  "submit",
-  startSession
-);
-
-form.addEventListener(
-  "input",
-  updateInformation
-);
-
-document
-  .querySelectorAll("[data-tab]")
+document.querySelectorAll("[data-tab]")
   .forEach((button) => {
-    button.onclick = () => {
-      if (busy) {
-        return;
-      }
-
-      const tab = button.dataset.tab;
-
-      selectTab(tab);
-
-      if (
-        tab === "analysis" &&
-        !analysisView
-      ) {
-        loadAnalysis();
-      }
-    };
+    button.onclick = () => tab(button.dataset.tab);
   });
 
-$("skillSource").onchange =
-  updateAvailableSkills;
+$("skillSource").onchange = availableSkills;
 
-$("skillSearch").oninput =
-  updateAvailableSkills;
+$("skillSearch").oninput = availableSkills;
 
-$("addSkillBtn").onclick = () => {
-  const id = $("availableSkills").value;
+$("addSkillBtn").onclick = () =>
+  addSkill($("availableSkills").value);
 
-  if (id) {
-    addSkill(id);
-  }
-};
+$("favouritesBtn").onclick = addFavourites;
 
-$("addFavouritesBtn").onclick =
-  addFavourites;
-
-$("selectedSkills").onclick = (event) => {
-  const button = event.target.closest(
-    "[data-select-skill]"
-  );
-
-  if (button) {
-    selectSkill(
-      button.dataset.selectSkill
-    );
-  }
-};
-
-$("skillEditor").onclick = (event) => {
-  const button = event.target.closest(
-    "button"
-  );
-
-  if (!button || button.disabled) {
-    return;
-  }
-
-  if (button.dataset.point !== undefined) {
-    recordAction(
-      Number(button.dataset.point)
-    );
-
-    return;
-  }
-
-  if (button.dataset.remove) {
-    removeSkill(
-      button.dataset.remove
-    );
-
-    return;
-  }
-
-  if (button.id === "undoAction") {
-    undoAction();
-  }
-
-  if (button.id === "resetActions") {
-    resetActions();
-  }
-};
-
-$("skillEditor").oninput = (event) => {
-  if (
-    event.target.id === "observationNotes"
-  ) {
-    updateObservationNotes(
-      event.target.value
-    );
-  }
-};
-
-$("reviewContent").onclick = (event) => {
-  const button = event.target.closest(
-    "button"
-  );
-
-  if (!button || button.disabled) {
-    return;
-  }
-
-  if (button.dataset.edit) {
-    activeSkillId = button.dataset.edit;
-
-    selectTab("skills");
-
-    scrollTop();
-
-    return;
-  }
-
-  if (button.dataset.remove) {
-    removeSkill(
-      button.dataset.remove
-    );
-
-    return;
-  }
-
-  if (button.dataset.restore) {
-    addSkill(
-      button.dataset.restore,
-      false
-    );
-
-    renderReview();
-  }
-};
+$("saveBtn").onclick = () => save(false);
 
 $("reviewBtn").onclick = () => {
-  selectTab("review");
+  tab("review");
 
-  scrollTop();
+  window.scrollTo(0, 0);
 };
 
-$("saveBtn").onclick =
-  () => saveSession(false);
+$("finishBtn").onclick = () => save(true);
 
-$("finishBtn").onclick =
-  () => saveSession(true);
+$("reopenBtn").onclick = reopen;
 
-$("reopenBtn").onclick =
-  reopenSession;
+$("retryBtn").onclick = () => run(submitPending);
 
-$("retryBtn").onclick =
-  () => run(
-    submitPending,
-    "Retrying original request…"
-  );
+$("downloadBtn").onclick = () => {
+  downloadJSON("session-draft.json", {
+    draft,
+    pending,
+    originalStorage: storageSnapshot,
+  });
+};
 
-$("checkServerBtn").onclick =
-  checkServer;
+$("reloadBtn").onclick = async () => {
+  if (
+    !confirm(
+      "Discard this local draft and reload saved data? " +
+      "Download a backup first."
+    )
+  ) {
+    return;
+  }
 
-$("downloadBtn").onclick =
-  downloadDraft;
+  await run(async () => {
+    const key = storageKey;
 
-$("reloadBtn").onclick =
-  discardAndReload;
-
-$("analyzeBtn").onclick =
-  generateAnalysis;
-
-$("analysisRefreshBtn").onclick =
-  loadAnalysis;
-
-/* ---------- Cross-tab draft protection ---------- */
-
-window.addEventListener(
-  "storage",
-
-  (event) => {
-    if (
-      !draft ||
-      currentView !== "editor" ||
-      event.key !== draftStorageKey()
-    ) {
-      return;
+    if (localStorage.getItem(key) !== storageSnapshot) {
+      throw new Error(
+        "A newer local draft exists. Reload the page instead."
+      );
     }
 
-    if (busy) {
-      return;
+    let saved = null;
+
+    if (session || pending?.operation === "start") {
+      const result = await api("/api/session/get", {
+        sessionId: draft.sessionId,
+      });
+
+      saved = result.session;
     }
 
+    if (localStorage.getItem(key) !== storageSnapshot) {
+      throw new Error("Draft changed during reload.");
+    }
+
+    localStorage.removeItem(key);
+
+    if (saved) {
+      installSession(saved, false);
+
+      message("Saved session loaded.");
+    } else {
+      resetState();
+
+      location.replace("/sessions");
+    }
+  });
+};
+
+/* ---------- Draft protection ---------- */
+
+window.addEventListener("storage", (event) => {
+  if (
+    draft &&
+    (event.key === storageKey || event.key === null) &&
+    event.newValue !== storageSnapshot
+  ) {
     conflict = true;
 
-    showMessage(
-      "warn",
-      "This session draft changed in another browser tab. Download your local draft before reloading."
+    warning(
+      "This draft changed in another tab. Download your copy before reloading."
     );
 
-    updateControls();
+    controls();
   }
-);
+});
 
-/* ---------- Navigation protection ---------- */
+window.addEventListener("beforeunload", (event) => {
+  if (
+    busy ||
+    conflict ||
+    (storageFailed && (dirty || pending))
+  ) {
+    event.preventDefault();
 
-window.addEventListener(
-  "beforeunload",
-
-  (event) => {
-    if (
-      busy ||
-      (
-        storageFailed &&
-        (dirty || pending)
-      )
-    ) {
-      event.preventDefault();
-
-      event.returnValue = "";
-    }
+    event.returnValue = "";
   }
-);
+});
 
 /* ---------- Initialize ---------- */
 
 initializeForm();
 
-loadHistory(false);
+const params = new URLSearchParams(location.search);
+
+if (params.get("new") === "1") {
+  newSession();
+} else if (isValidSessionId(params.get("sessionId"))) {
+  openSession(params.get("sessionId"));
+} else {
+  loadHistory();
+}

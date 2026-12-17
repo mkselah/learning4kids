@@ -1,4 +1,4 @@
-const CACHE_NAME = "learning4kids-shell-v1";
+const CACHE_NAME = "learning4kids-shell-v2";
 
 const FILES = [
   "/overview",
@@ -9,41 +9,31 @@ const FILES = [
   "/app.js",
   "/dashboard.css",
 
-  "/style.css",
-  "/api.js",
-
   "/sessions",
   "/sessions.js",
   "/sessions.css",
-  "/session-api.js",
-  "/delete-session.js",
+  "/draft-recovery.js",
 
   "/guide",
   "/guide.js",
   "/guide.css",
 
-  "/live",
-  "/live.js",
-  "/live.css",
-  "/live-api.js",
-  "/live-navigation.js",
-
   "/analysis",
   "/analysis.js",
   "/analysis.css",
 
-  "/forms",
-  "/forms.js",
+  "/style.css",
+  "/navigation.css",
+  "/api.js",
 
   "/shared/scoring.js",
-  "/shared/dashboard.js",
-  "/shared/development.js",
   "/shared/skills.js",
   "/shared/skills-weekly.js",
   "/shared/skills-monthly.js",
-  "/shared/observation.js",
   "/shared/session.js",
-  "/shared/live.js",
+  "/shared/observation.js",
+  "/shared/dashboard.js",
+  "/shared/development.js",
 
   "/manifest.webmanifest",
   "/icon-192.png",
@@ -52,7 +42,7 @@ const FILES = [
 
 const ALLOWED = new Set(FILES);
 
-/* ---------- Install ---------- */
+/* ---------- Installation ---------- */
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -66,7 +56,7 @@ self.addEventListener("install", (event) => {
   );
 });
 
-/* ---------- Activate ---------- */
+/* ---------- Remove old caches ---------- */
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
@@ -103,10 +93,9 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  const pathname =
-    url.pathname === "/"
-      ? "/overview"
-      : url.pathname;
+  const pathname = url.pathname === "/"
+    ? "/overview"
+    : url.pathname;
 
   if (!ALLOWED.has(pathname)) {
     return;
@@ -119,50 +108,29 @@ self.addEventListener("fetch", (event) => {
       try {
         const response = await fetch(request);
 
-        if (
-          response.ok &&
-          url.pathname !== "/" &&
-          !url.search
-        ) {
+        if (response.ok && !url.search && !response.redirected) {
           try {
-            await cache.put(
-              pathname,
-              response.clone()
-            );
+            await cache.put(pathname, response.clone());
           } catch {
-            // Network response is still usable.
+            // The network response is still available.
           }
         }
 
         return response;
       } catch {
-        const cached = await cache.match(
-          pathname
-        );
+        const cached = await cache.match(pathname);
 
         if (cached) {
           return cached;
         }
 
-        if (request.mode === "navigate") {
-          const overview = await cache.match(
-            "/overview"
-          );
-
-          if (overview) {
-            return overview;
-          }
-        }
-
         return new Response(
-          "Offline. Reconnect to continue.",
-
+          "Offline. Reconnect to load saved football data.",
           {
             status: 503,
 
             headers: {
-              "Content-Type":
-                "text/plain; charset=utf-8",
+              "Content-Type": "text/plain; charset=utf-8",
             },
           }
         );
