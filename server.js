@@ -1,29 +1,14 @@
-/**
- * Learning4Kids
- * Phase 2B, 2C and 2D.
- */
-
 import http from "node:http";
-
-import {
-  readFile,
-} from "node:fs/promises";
-
-import {
-  timingSafeEqual,
-} from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { timingSafeEqual } from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 import {
   loadFirstTab,
   parseSheetId,
   appendRow,
   loadTabIfExists,
-  upsertRow,
 } from "./lib/sheets.js";
-
-import {
-  analyzeSession,
-} from "./lib/analysis.js";
 
 import {
   SESSION_TAB,
@@ -31,18 +16,52 @@ import {
 } from "./lib/session-schema.js";
 
 import {
-  sessionService,
-} from "./lib/session-service.js";
-
-import {
   SESSION_ANALYSIS_TAB,
   getSessionAnalysis,
   generateSessionAnalysis,
+  analysisOverview,
+  previewAnalysis,
+  generateAnalysis,
 } from "./lib/session-analysis.js";
 
 import {
+  AI_ANALYSIS_TAB,
+  validateAnalysisTables,
+} from "./lib/analysis-store.js";
+
+import {
+  readHistoricalEntries,
+  parseHistoricalDate,
+} from "./lib/analysis-data.js";
+
+import {
+  LIVE_EVENT_TAB,
+  validateLiveTableNames,
+} from "./lib/live-schema.js";
+
+import {
+  liveService,
+  queuedSessionService,
+  sessionOperationQueue,
+} from "./lib/live-service.js";
+
+import {
+  loadDashboard,
+} from "./lib/dashboard.js";
+
+import {
+  deleteActiveSession,
+} from "./lib/delete-session.js";
+
+import {
+  DEVELOPMENT_TAB,
+  loadDevelopment,
+  saveDevelopment,
+  validateDevelopmentTables,
+} from "./lib/development.js";
+
+import {
   isValidSkillSource,
-  resolveSkill,
 } from "./shared/skills.js";
 
 import {
@@ -51,7 +70,6 @@ import {
   createObservationRow,
   observationSummary,
   isValidSessionDate,
-  asSheetText,
 } from "./shared/observation.js";
 
 import {
@@ -60,81 +78,106 @@ import {
 
 /* ---------- Configuration ---------- */
 
-const PORT = Number(
-  process.env.PORT || 3000
-);
+const VERSION = "0.7.0";
+
+const PORT = Number(process.env.PORT || 3000);
 
 const HOST =
-  process.env.HOST || "127.0.0.1";
+  process.env.HOST ||
+  (process.env.RENDER ? "0.0.0.0" : "127.0.0.1");
 
-const PASSWORD =
-  process.env.APP_PASSWORD || "";
+const PASSWORD = process.env.APP_PASSWORD || "";
 
-const LOG_TAB =
-  process.env.LOG_TAB || "Skill log";
+const LOG_TAB = process.env.LOG_TAB || "Skill log";
 
 const ANALYSIS_TAB =
-  process.env.ANALYSIS_TAB ||
-  "Notes analysis";
+  process.env.ANALYSIS_TAB || "Notes analysis";
 
 const MAX_BODY_BYTES = 2_000_000;
 
-const SOURCES = Object.freeze({
-  weekly: parseSheetId(
-    process.env.WEEKLY_SHEET_ID
-  ),
+const MAX_LIVE_BODY_BYTES = 8_000_000;
 
-  monthly: parseSheetId(
-    process.env.MONTHLY_SHEET_ID
-  ),
+const SOURCES = Object.freeze({
+  weekly: parseSheetId(process.env.WEEKLY_SHEET_ID),
+  monthly: parseSheetId(process.env.MONTHLY_SHEET_ID),
 });
 
-if (!SOURCES.weekly && !SOURCES.monthly) {
-  console.error(
-    "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
-  );
+function validateConfiguration() {
+  if (
+    !Number.isInteger(PORT) ||
+    PORT < 1 ||
+    PORT > 65535
+  ) {
+    throw new Error("Invalid PORT configuration.");
+  }
 
-  process.exit(1);
-}
-
-for (const [source, id] of Object.entries(SOURCES)) {
-  if (!id) {
-    console.warn(
-      `Warning: ${source.toUpperCase()}_SHEET_ID is not configured.`
+  if (!SOURCES.weekly && !SOURCES.monthly) {
+    throw new Error(
+      "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
     );
   }
-}
 
-if (!process.env.ANTHROPIC_API_KEY) {
-  console.warn(
-    "Warning: ANTHROPIC_API_KEY is not configured."
-  );
-}
+  for (const [source, id] of Object.entries(SOURCES)) {
+    if (!id) {
+      console.warn(
+        `${source.toUpperCase()}_SHEET_ID is not configured.`
+      );
 
-if (HOST !== "127.0.0.1" && !PASSWORD) {
-  console.error(
-    "APP_PASSWORD is required when listening outside localhost."
-  );
+      continue;
+    }
 
-  process.exit(1);
+    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
+      throw new Error(
+        `Invalid ${source.toUpperCase()}_SHEET_ID.`
+      );
+    }
+  }
+
+  if (!process.env.OPENAI_API_KEY?.trim()) {
+    console.warn(
+      "OPENAI_API_KEY is not configured."
+    );
+  }
+
+  if (
+    (
+      HOST !== "127.0.0.1" ||
+      process.env.NODE_ENV === "production" ||
+      process.env.RENDER
+    ) &&
+    !PASSWORD.trim()
+  ) {
+    throw new Error(
+      "APP_PASSWORD is required for network and production deployments."
+    );
+  }
+
+  if (
+    LOG_TAB.toLowerCase() ===
+    ANALYSIS_TAB.toLowerCase()
+  ) {
+    throw new Error(
+      "LOG_TAB and ANALYSIS_TAB must be different."
+    );
+  }
+
+  validateLiveTableNames();
+  validateAnalysisTables();
+  validateDevelopmentTables();
 }
 
 /* ---------- Authentication ---------- */
 
-function authorized(req) {
-  if (!PASSWORD) {
+function authorized(req, password) {
+  if (!password) {
     return true;
   }
 
   const given = Buffer.from(
-    String(
-      req.headers["x-app-password"] || ""
-    )
+    String(req.headers["x-app-password"] || "")
   );
 
-  const expected = Buffer.from(
-    PASSWORD
-  );
+  const expected = Buffer.from(password);
 
   return (
     given.length === expected.length &&
@@ -170,99 +213,32 @@ function sheetFor(source) {
   return id;
 }
 
-/* ---------- Existing skill guide ---------- */
+/* ---------- Skill guide ---------- */
 
 async function saveEntry(body) {
-  const observation = prepareObservation(
-    body
-  );
-
-  const sheetId = sheetFor(
-    observation.source
-  );
+  const observation = prepareObservation(body);
 
   await appendRow(
-    sheetId,
-
+    sheetFor(observation.source),
     LOG_TAB,
-
     LOG_HEADER,
-
     createObservationRow(observation)
   );
 
   return {
     ok: true,
-
     tab: LOG_TAB,
-
     skillId: observation.skillId,
-
     skill: observation.skill.name,
-
     source: observation.source,
-
     notesOnly: observation.notesOnly,
-
-    summary: observationSummary(
-      observation
-    ),
-
+    summary: observationSummary(observation),
     statistics: observation.statistics,
-
     score: observation.score,
   };
 }
 
-/* ---------- Historical data ---------- */
-
-const ANALYSIS_HEADER = [
-  "Session date",
-  "Analyzed at",
-  "Entries analyzed",
-  "Summary",
-  "Strengths",
-  "Weaknesses",
-  "Main focus",
-  "Secondary focus",
-  "Data (JSON)",
-];
-
-function colIndex(columns, name) {
-  return columns.findIndex(
-    (column) =>
-      column.name.trim().toLowerCase() ===
-      name.toLowerCase()
-  );
-}
-
-function dayOf(value) {
-  const text = String(
-    value ?? ""
-  ).trim();
-
-  let match = text.match(
-    /^(\d{4})-(\d{2})-(\d{2})/
-  );
-
-  if (match) {
-    return match[0];
-  }
-
-  match = text.match(
-    /^(\d{1,2})\/(\d{1,2})\/(\d{4})/
-  );
-
-  if (!match) {
-    return "";
-  }
-
-  return (
-    `${match[3]}-` +
-    `${match[1].padStart(2, "0")}-` +
-    `${match[2].padStart(2, "0")}`
-  );
-}
+/* ---------- Historical analysis ---------- */
 
 function checkDate(date) {
   if (!isValidSessionDate(date)) {
@@ -273,119 +249,11 @@ function checkDate(date) {
   }
 }
 
-async function logEntries(source) {
-  const data = await loadTabIfExists(
-    sheetFor(source),
-
-    LOG_TAB
-  );
-
-  if (!data?.rows?.length) {
-    return [];
-  }
-
-  const indexes = {};
-
-  for (const name of [
-    "Session date",
-    "Saved at",
-    "Type",
-    "Section",
-    "Skill",
-    "Notes",
-    "Actions",
-    "Points",
-    "Percentage",
-    "Score",
-    "Taps",
-  ]) {
-    indexes[name] = colIndex(
-      data.columns,
-      name
-    );
-  }
-
-  for (const name of [
-    "Session date",
-    "Section",
-    "Skill",
-    "Notes",
-  ]) {
-    if (indexes[name] === -1) {
-      throw httpError(
-        500,
-        `Missing "${name}" in "${LOG_TAB}".`
-      );
-    }
-  }
-
-  return data.rows
-    .map((row) => {
-      const value = (name) =>
-        indexes[name] === -1
-          ? null
-          : row[indexes[name]];
-
-      const section = String(
-        value("Section") ?? ""
-      ).trim();
-
-      const skill = String(
-        value("Skill") ?? ""
-      ).trim();
-
-      const definition = resolveSkill({
-        source,
-
-        section: section || undefined,
-
-        skill,
-      });
-
-      return {
-        date: dayOf(
-          value("Session date")
-        ),
-
-        savedAt: value("Saved at"),
-
-        type: value("Type"),
-
-        source,
-
-        section,
-
-        skill,
-
-        skillId: definition?.id ?? null,
-
-        notes: String(
-          value("Notes") ?? ""
-        ).trim(),
-
-        actions: value("Actions"),
-
-        points: value("Points"),
-
-        percentage: value("Percentage"),
-
-        score: value("Score"),
-
-        taps: value("Taps"),
-      };
-    })
-    .filter(
-      (entry) =>
-        isValidSessionDate(entry.date)
-    );
-}
-
 async function loadAnalyses(source) {
   const map = new Map();
 
   const data = await loadTabIfExists(
     sheetFor(source),
-
     ANALYSIS_TAB
   );
 
@@ -393,33 +261,34 @@ async function loadAnalyses(source) {
     return map;
   }
 
-  const iDate = colIndex(
-    data.columns,
-    "Session date"
-  );
+  const index = (name) =>
+    data.columns.findIndex(
+      (column) =>
+        column.name.trim().toLowerCase() ===
+        name.toLowerCase()
+    );
 
-  const iData = colIndex(
-    data.columns,
-    "Data (JSON)"
-  );
+  const dateIndex = index("Session date");
+  const dataIndex = index("Data (JSON)");
 
-  if (iDate === -1 || iData === -1) {
+  if (dateIndex === -1 || dataIndex === -1) {
     return map;
   }
 
   for (const row of data.rows) {
-    const day = dayOf(row[iDate]);
+    const date = parseHistoricalDate(
+      row[dateIndex]
+    );
 
-    if (!day || !row[iData]) {
+    if (
+      !isValidSessionDate(date) ||
+      !row[dataIndex]
+    ) {
       continue;
     }
 
     try {
-      map.set(
-        day,
-
-        JSON.parse(row[iData])
-      );
+      map.set(date, JSON.parse(row[dataIndex]));
     } catch {
       // Preserve malformed historical records.
     }
@@ -428,15 +297,13 @@ async function loadAnalyses(source) {
   return map;
 }
 
-/* ---------- Existing analysis page ---------- */
-
 async function listSessions({ source }) {
-  const [entries, analyses] =
-    await Promise.all([
-      logEntries(source),
+  sheetFor(source);
 
-      loadAnalyses(source),
-    ]);
+  const [entries, analyses] = await Promise.all([
+    readHistoricalEntries(source),
+    loadAnalyses(source),
+  ]);
 
   const groups = groupHistoricalSessions(
     entries,
@@ -445,238 +312,114 @@ async function listSessions({ source }) {
 
   return {
     sessions: groups.map((group) => {
-      const saved = analyses.get(
-        group.date
-      );
+      const saved = analyses.get(group.date);
 
       return {
         date: group.date,
-
         entries: group.totalObservations,
-
         withNotes: group.withNotes,
-
         analyzed: Boolean(saved),
 
         stale:
           Boolean(saved) &&
-          saved.entryCount !==
-            group.totalObservations,
+          saved.entryCount !== group.totalObservations,
       };
     }),
   };
 }
 
-async function getAnalysis({
-  source,
-  date,
-}) {
+async function getAnalysis({ source, date }) {
   checkDate(date);
 
-  const [entries, analyses] =
-    await Promise.all([
-      logEntries(source),
+  sheetFor(source);
 
-      loadAnalyses(source),
-    ]);
+  const [entries, analyses] = await Promise.all([
+    readHistoricalEntries(source),
+    loadAnalyses(source),
+  ]);
 
-  const todays = entries.filter(
+  const selected = entries.filter(
     (entry) => entry.date === date
   );
 
-  const saved =
-    analyses.get(date) ?? null;
+  const saved = analyses.get(date) ?? null;
 
   return {
     date,
-
-    entries: todays,
-
+    entries: selected,
     saved,
 
     stale:
       Boolean(saved) &&
-      saved.entryCount !== todays.length,
+      saved.entryCount !== selected.length,
+
+    readOnly: true,
   };
 }
 
-async function analyze({
-  source,
-  date,
-}) {
-  checkDate(date);
-
-  const id = sheetFor(source);
-
-  const entries = await logEntries(
-    source
-  );
-
-  const todays = entries.filter(
-    (entry) => entry.date === date
-  );
-
-  if (!todays.length) {
-    throw httpError(
-      404,
-      "No skill log entries for this date."
-    );
-  }
-
-  if (
-    !todays.some(
-      (entry) => entry.notes
-    )
-  ) {
-    throw httpError(
-      400,
-      "No written notes are available."
-    );
-  }
-
-  const analysis = await analyzeSession(
-    date,
-    todays
-  );
-
-  const record = {
-    analysis,
-
-    analyzedAt: new Date()
-      .toISOString()
-      .slice(0, 16)
-      .replace("T", " "),
-
-    entryCount: todays.length,
-  };
-
-  const bullets = (items) =>
-    items
-      .map((item) => "• " + item)
-      .join("\n");
-
-  const focusText = (focus) =>
-    `${focus.area}\n` +
-    `${focus.why}\n` +
-    `Try: ${focus.ideas}`;
-
-  const serialized = JSON.stringify(
-    record
-  );
-
-  if (serialized.length > 45000) {
-    throw httpError(
-      500,
-      "Analysis is too large to store safely."
-    );
-  }
-
-  const row = [
-    asSheetText(date, 10),
-
-    asSheetText(record.analyzedAt, 16),
-
-    todays.length,
-
-    asSheetText(analysis.summary, 5000),
-
-    asSheetText(
-      bullets(analysis.strengths),
-      5000
-    ),
-
-    asSheetText(
-      bullets(analysis.weaknesses),
-      5000
-    ),
-
-    asSheetText(
-      focusText(analysis.main_focus),
-      5000
-    ),
-
-    asSheetText(
-      focusText(analysis.secondary_focus),
-      5000
-    ),
-
-    asSheetText(serialized, 45000),
-  ];
-
-  await upsertRow(
-    id,
-
-    ANALYSIS_TAB,
-
-    ANALYSIS_HEADER,
-
-    date,
-
-    row
-  );
-
-  return {
-    date,
-
-    entries: todays,
-
-    saved: record,
-
-    stale: false,
-
-    tab: ANALYSIS_TAB,
-  };
-}
-
-/* ---------- Phase 2 historical sessions ---------- */
-
-async function historicalSessions() {
-  const configuredSources =
-    Object.keys(SOURCES).filter(
-      (source) => SOURCES[source]
-    );
+async function legacyArchive() {
+  const sources = Object.keys(SOURCES)
+    .filter((source) => SOURCES[source]);
 
   const results = await Promise.all(
-    configuredSources.map(
-      async (source) => {
-        const entries = await logEntries(
-          source
-        );
+    sources.map(async (source) => {
+      const records = await loadAnalyses(source);
 
-        return groupHistoricalSessions(
-          entries,
-          source
-        ).map((group) => ({
-          sessionId: group.sessionId,
-
-          date: group.date,
-
-          source: group.source,
-
-          status: "historical",
-
-          readOnly: true,
-
-          historical: true,
-
-          totalObservations:
-            group.totalObservations,
-
-          withNotes: group.withNotes,
-        }));
-      }
-    )
+      return [...records.entries()].map(
+        ([date, record]) => ({
+          source,
+          date,
+          record,
+        })
+      );
+    })
   );
 
   return {
     ok: true,
 
-    sessions: results
-      .flat()
-      .sort(
-        (a, b) =>
-          b.date.localeCompare(a.date)
-      ),
+    records: results.flat().sort(
+      (a, b) => b.date.localeCompare(a.date)
+    ),
+  };
+}
+
+/* ---------- Historical sessions ---------- */
+
+async function historicalSessions() {
+  const sources = Object.keys(SOURCES)
+    .filter((source) => SOURCES[source]);
+
+  const results = await Promise.all(
+    sources.map(async (source) => {
+      const entries =
+        await readHistoricalEntries(source);
+
+      return groupHistoricalSessions(
+        entries,
+        source
+      ).map((group) => ({
+        sessionId: group.sessionId,
+        date: group.date,
+        source: group.source,
+        status: "historical",
+        readOnly: true,
+        historical: true,
+
+        totalObservations:
+          group.totalObservations,
+
+        withNotes: group.withNotes,
+      }));
+    })
+  );
+
+  return {
+    ok: true,
+
+    sessions: results.flat().sort(
+      (a, b) => b.date.localeCompare(a.date)
+    ),
   };
 }
 
@@ -684,8 +427,6 @@ async function historicalSession({
   source,
   date,
 }) {
-  checkDate(date);
-
   const result = await getAnalysis({
     source,
     date,
@@ -693,60 +434,84 @@ async function historicalSession({
 
   return {
     ok: true,
-
-    historical: true,
-
-    readOnly: true,
-
     source,
-
+    historical: true,
+    readOnly: true,
     ...result,
   };
 }
 
-/* ---------- Static browser files ---------- */
+/* ---------- Static files ---------- */
 
 const HTML = "text/html; charset=utf-8";
-
 const JS = "text/javascript; charset=utf-8";
-
 const CSS = "text/css; charset=utf-8";
-
-const JSON_TYPE =
-  "application/json; charset=utf-8";
+const JSON_TYPE = "application/json; charset=utf-8";
+const TEXT = "text/plain; charset=utf-8";
 
 const STATIC = new Map([
   ["/", ["public/index.html", HTML]],
 
+  ["/overview", ["public/overview.html", HTML]],
+  ["/overview.js", ["public/overview.js", JS]],
+  ["/overview.css", ["public/overview.css", CSS]],
+
+  ["/dashboard", ["public/index.html", HTML]],
   ["/app.js", ["public/app.js", JS]],
-
   ["/style.css", ["public/style.css", CSS]],
-
+  ["/dashboard.css", ["public/dashboard.css", CSS]],
   ["/api.js", ["public/api.js", JS]],
 
+  ["/forms", ["public/forms.html", HTML]],
+  ["/forms.js", ["public/forms.js", JS]],
+
   ["/guide", ["public/guide.html", HTML]],
-
   ["/guide.js", ["public/guide.js", JS]],
-
   ["/guide.css", ["public/guide.css", CSS]],
 
   ["/analysis", ["public/analysis.html", HTML]],
-
   ["/analysis.js", ["public/analysis.js", JS]],
-
   ["/analysis.css", ["public/analysis.css", CSS]],
 
   ["/sessions", ["public/sessions.html", HTML]],
-
   ["/sessions.js", ["public/sessions.js", JS]],
-
   ["/sessions.css", ["public/sessions.css", CSS]],
-
   ["/session-api.js", ["public/session-api.js", JS]],
 
-  ["/shared/scoring.js", ["shared/scoring.js", JS]],
+  [
+    "/delete-session.js",
+    ["public/delete-session.js", JS],
+  ],
 
-  ["/shared/skills.js", ["shared/skills.js", JS]],
+  ["/live", ["public/live.html", HTML]],
+  ["/live.js", ["public/live.js", JS]],
+  ["/live.css", ["public/live.css", CSS]],
+  ["/live-api.js", ["public/live-api.js", JS]],
+
+  [
+    "/live-navigation.js",
+    ["public/live-navigation.js", JS],
+  ],
+
+  [
+    "/shared/scoring.js",
+    ["shared/scoring.js", JS],
+  ],
+
+  [
+    "/shared/dashboard.js",
+    ["shared/dashboard.js", JS],
+  ],
+
+  [
+    "/shared/development.js",
+    ["shared/development.js", JS],
+  ],
+
+  [
+    "/shared/skills.js",
+    ["shared/skills.js", JS],
+  ],
 
   [
     "/shared/skills-weekly.js",
@@ -767,71 +532,269 @@ const STATIC = new Map([
     "/shared/session.js",
     ["shared/session.js", JS],
   ],
+
+  [
+    "/shared/live.js",
+    ["shared/live.js", JS],
+  ],
+
+  [
+    "/manifest.webmanifest",
+    [
+      "public/manifest.webmanifest",
+      "application/manifest+json; charset=utf-8",
+    ],
+  ],
+
+  ["/sw.js", ["public/sw.js", JS]],
+
+  ["/icon-192.png", ["public/icon-192.png", "image/png"]],
+  ["/icon-512.png", ["public/icon-512.png", "image/png"]],
 ]);
+
+const NAVIGATION_PAGES = new Set([
+  "/",
+  "/dashboard",
+  "/forms",
+  "/guide",
+  "/analysis",
+  "/sessions",
+]);
+
+function addNavigation(content, pathname) {
+  let html = content.toString("utf8");
+
+  const scripts = [];
+
+  /*
+   * Preserve existing dashboard bookmarks.
+   *
+   * /          -> Overview
+   * /#weekly   -> Weekly dashboard
+   * /#monthly  -> Monthly dashboard
+   */
+
+  if (pathname === "/") {
+    html = html.replace(
+      /<head>/i,
+
+      `<head>
+        <script>
+          if (
+            location.hash === "#weekly" ||
+            location.hash === "#monthly"
+          ) {
+            location.replace("/dashboard" + location.hash);
+          } else {
+            location.replace("/overview");
+          }
+        </script>`
+    );
+  }
+
+  if (
+    NAVIGATION_PAGES.has(pathname) &&
+    !html.includes('src="/live-navigation.js"')
+  ) {
+    scripts.push(
+      '<script type="module" src="/live-navigation.js"></script>'
+    );
+  }
+
+  if (
+    ["/sessions", "/live"].includes(pathname) &&
+    !html.includes('src="/delete-session.js"')
+  ) {
+    scripts.push(
+      '<script type="module" src="/delete-session.js"></script>'
+    );
+  }
+
+  if (pathname !== "/overview") {
+    html = html.replace(
+      /href="\/"/g,
+      'href="/dashboard"'
+    );
+
+    html = html.replace(
+      /<div class="row">/i,
+
+      `<div class="row">
+        <a class="nav-link" href="/overview">
+          🏠 Overview
+        </a>`
+    );
+
+    if (pathname === "/forms") {
+      html = html.replace(
+        /<div class="row">/i,
+
+        `<div class="row">
+          <a class="nav-link" href="/dashboard">
+            Dashboard
+          </a>`
+      );
+    }
+
+    html = html.replace(
+      /<\/head>/i,
+
+      `<link rel="manifest" href="/manifest.webmanifest">
+       <link rel="apple-touch-icon" href="/icon-192.png">
+       </head>`
+    );
+  }
+
+  return html.replace(
+    /<\/body>/i,
+
+    `${scripts.join("\n")}\n</body>`
+  );
+}
 
 /* ---------- API routes ---------- */
 
-const ROUTES = new Map([
-  [
-    "/api/data",
+function createRoutes(
+  sessions,
+  live,
+  dashboard,
+  removeSession,
+  development,
+  developmentSave
+) {
+  const routes = new Map([
+    ["/api/dashboard", (body) => dashboard(body)],
 
-    ({ source }) =>
-      loadFirstTab(
-        sheetFor(source),
+    [
+      "/api/development",
+      (body) => development(body),
+    ],
 
-        [
-          LOG_TAB,
-          ANALYSIS_TAB,
-          SESSION_TAB,
-          SESSION_OBSERVATION_TAB,
-          SESSION_ANALYSIS_TAB,
-        ]
-      ),
-  ],
+    [
+      "/api/development/save",
+      (body) => developmentSave(body),
+    ],
 
-  ["/api/save", saveEntry],
+    [
+      "/api/session/delete",
+      (body) => removeSession(body),
+    ],
 
-  ["/api/sessions", listSessions],
+    [
+      "/api/data",
 
-  ["/api/analysis", getAnalysis],
+      ({ source }) =>
+        loadFirstTab(
+          sheetFor(source),
 
-  ["/api/analyze", analyze],
+          [
+            LOG_TAB,
+            ANALYSIS_TAB,
+            SESSION_TAB,
+            SESSION_OBSERVATION_TAB,
+            SESSION_ANALYSIS_TAB,
+            LIVE_EVENT_TAB,
+            AI_ANALYSIS_TAB,
+            DEVELOPMENT_TAB,
+          ]
+        ),
+    ],
 
-  ["/api/session/start", sessionService.start],
+    [
+      "/api/save",
 
-  ["/api/session/get", sessionService.get],
+      (body) =>
+        sessionOperationQueue(
+          () => saveEntry(body)
+        ),
+    ],
 
-  ["/api/session/resume", sessionService.resume],
+    ["/api/sessions", listSessions],
+    ["/api/analysis", getAnalysis],
 
-  ["/api/session/list", sessionService.list],
+    [
+      "/api/analyze",
 
-  ["/api/session/save", sessionService.save],
+      () => {
+        throw httpError(
+          410,
+          "Legacy analysis is read-only. Use OpenAI analysis."
+        );
+      },
+    ],
 
-  ["/api/session/finish", sessionService.finish],
+    [
+      "/api/session/historical",
+      historicalSessions,
+    ],
 
-  ["/api/session/reopen", sessionService.reopen],
+    [
+      "/api/session/historical/get",
+      historicalSession,
+    ],
 
-  ["/api/session/historical", historicalSessions],
+    [
+      "/api/session/analysis",
+      getSessionAnalysis,
+    ],
 
-  [
-    "/api/session/historical/get",
-    historicalSession,
-  ],
+    [
+      "/api/session/analyze",
+      generateSessionAnalysis,
+    ],
 
-  [
-    "/api/session/analysis",
-    getSessionAnalysis,
-  ],
+    ["/api/ai/overview", analysisOverview],
+    ["/api/ai/preview", previewAnalysis],
+    ["/api/ai/generate", generateAnalysis],
+    ["/api/ai/legacy", legacyArchive],
+  ]);
 
-  [
-    "/api/session/analyze",
-    generateSessionAnalysis,
-  ],
-]);
+  for (const operation of [
+    "start",
+    "get",
+    "resume",
+    "list",
+    "save",
+    "finish",
+    "reopen",
+  ]) {
+    routes.set(
+      `/api/session/${operation}`,
 
-/* ---------- HTTP helpers ---------- */
+      (body) => sessions[operation](body)
+    );
+  }
 
-async function readBody(req) {
+  for (const operation of [
+    "open",
+    "check",
+    "timeline",
+    "finish",
+  ]) {
+    routes.set(
+      `/api/live/${operation}`,
+
+      (body) => live[operation](body)
+    );
+  }
+
+  return routes;
+}
+
+/* ---------- Request body ---------- */
+
+async function readBody(req, maximumBytes) {
+  const declaredLength = Number(
+    req.headers["content-length"]
+  );
+
+  if (
+    Number.isFinite(declaredLength) &&
+    declaredLength > maximumBytes
+  ) {
+    throw httpError(413, "Request too large.");
+  }
+
   const chunks = [];
 
   let size = 0;
@@ -839,11 +802,8 @@ async function readBody(req) {
   for await (const chunk of req) {
     size += chunk.length;
 
-    if (size > MAX_BODY_BYTES) {
-      throw httpError(
-        413,
-        "Request too large."
-      );
+    if (size > maximumBytes) {
+      throw httpError(413, "Request too large.");
     }
 
     chunks.push(chunk);
@@ -857,10 +817,7 @@ async function readBody(req) {
   try {
     body = JSON.parse(text || "{}");
   } catch {
-    throw httpError(
-      400,
-      "Invalid JSON request."
-    );
+    throw httpError(400, "Invalid JSON request.");
   }
 
   if (
@@ -868,20 +825,20 @@ async function readBody(req) {
     typeof body !== "object" ||
     Array.isArray(body)
   ) {
-    throw httpError(
-      400,
-      "Invalid request body."
-    );
+    throw httpError(400, "Invalid request body.");
   }
 
   return body;
 }
 
+/* ---------- Responses ---------- */
+
 function send(
   res,
   status,
   body,
-  contentType
+  contentType,
+  headOnly = false
 ) {
   res.writeHead(status, {
     "Content-Type": contentType,
@@ -893,186 +850,307 @@ function send(
     "Referrer-Policy": "same-origin",
 
     "X-Frame-Options": "DENY",
+
+    "Cross-Origin-Resource-Policy":
+      "same-origin",
+
+    "Permissions-Policy":
+      "camera=(), microphone=(), geolocation=()",
   });
 
-  res.end(body);
+  res.end(headOnly ? undefined : body);
 }
 
-function sendJSON(res, status, data) {
+function sendJSON(
+  res,
+  status,
+  data,
+  headOnly = false
+) {
   send(
     res,
-
     status,
-
     JSON.stringify(data),
-
-    JSON_TYPE
+    JSON_TYPE,
+    headOnly
   );
 }
 
-/* ---------- HTTP server ---------- */
+/* ---------- Server ---------- */
 
-const server = http.createServer(
-  async (req, res) => {
-    let pathname = "";
+export function createAppServer(options = {}) {
+  const password =
+    options.password ?? PASSWORD;
 
-    try {
-      const url = new URL(
-        req.url,
+  const routes = createRoutes(
+    options.sessionService ?? queuedSessionService,
+    options.liveService ?? liveService,
+    options.dashboardService ?? loadDashboard,
+    options.deleteSessionService ?? deleteActiveSession,
+    options.developmentService ?? loadDevelopment,
+    options.developmentSaveService ?? saveDevelopment
+  );
 
-        "http://localhost"
-      );
+  const logErrors =
+    options.logErrors !== false;
 
-      pathname = url.pathname;
+  const server = http.createServer(
+    async (req, res) => {
+      let pathname = "";
 
-      if (
-        req.method === "POST" &&
-        ROUTES.has(pathname)
-      ) {
-        if (!authorized(req)) {
+      try {
+        const url = new URL(
+          req.url,
+          "http://localhost"
+        );
+
+        pathname = url.pathname;
+
+        const readOnly =
+          req.method === "GET" ||
+          req.method === "HEAD";
+
+        if (
+          readOnly &&
+          pathname === "/healthz"
+        ) {
           return sendJSON(
             res,
-            401,
+            200,
+
             {
-              error: "Wrong password.",
-            }
+              ok: true,
+              service: "learning4kids",
+              version: VERSION,
+            },
+
+            req.method === "HEAD"
           );
         }
 
-        const contentType =
-          req.headers["content-type"] || "";
+        if (routes.has(pathname)) {
+          if (req.method !== "POST") {
+            res.setHeader("Allow", "POST");
 
-        if (
-          contentType
-            .split(";")[0]
-            .trim()
-            .toLowerCase() !== "application/json"
-        ) {
-          throw httpError(
-            415,
-            "Expected application/json."
+            return sendJSON(
+              res,
+              405,
+              { error: "POST required." }
+            );
+          }
+
+          if (!authorized(req, password)) {
+            return sendJSON(
+              res,
+              401,
+              { error: "Wrong password." }
+            );
+          }
+
+          const type =
+            req.headers["content-type"] || "";
+
+          if (
+            type.split(";")[0].trim().toLowerCase() !==
+            "application/json"
+          ) {
+            throw httpError(
+              415,
+              "Expected application/json."
+            );
+          }
+
+          if (
+            req.headers["sec-fetch-site"] ===
+            "cross-site"
+          ) {
+            throw httpError(
+              403,
+              "Cross-site API requests are not allowed."
+            );
+          }
+
+          const maximumBytes =
+            pathname.startsWith("/api/live/")
+              ? MAX_LIVE_BODY_BYTES
+              : MAX_BODY_BYTES;
+
+          const body = await readBody(
+            req,
+            maximumBytes
+          );
+
+          const handler = routes.get(pathname);
+
+          const result = await handler(body);
+
+          return sendJSON(res, 200, result);
+        }
+
+        if (readOnly && STATIC.has(pathname)) {
+          const [filename, contentType] =
+            STATIC.get(pathname);
+
+          let content = await readFile(
+            new URL(filename, import.meta.url)
+          );
+
+          if (contentType === HTML) {
+            content = addNavigation(
+              content,
+              pathname
+            );
+          }
+
+          return send(
+            res,
+            200,
+            content,
+            contentType,
+            req.method === "HEAD"
           );
         }
 
-        if (
-          req.headers["sec-fetch-site"] ===
-          "cross-site"
-        ) {
-          throw httpError(
-            403,
-            "Cross-site API requests are not allowed."
+        if (pathname.startsWith("/api/")) {
+          return sendJSON(
+            res,
+            404,
+            { error: "API endpoint not found." }
           );
         }
-
-        const body = await readBody(req);
-
-        const handler = ROUTES.get(
-          pathname
-        );
-
-        const result = await handler(
-          body
-        );
-
-        return sendJSON(
-          res,
-          200,
-          result
-        );
-      }
-
-      if (
-        req.method === "GET" &&
-        STATIC.has(pathname)
-      ) {
-        const [filename, contentType] =
-          STATIC.get(pathname);
-
-        const content = await readFile(
-          new URL(filename, import.meta.url)
-        );
 
         return send(
           res,
+          404,
+          "Not found",
+          TEXT,
+          req.method === "HEAD"
+        );
+      } catch (error) {
+        const status =
+          Number.isInteger(error.status) &&
+          error.status >= 400 &&
+          error.status <= 599
+            ? error.status
+            : 500;
 
-          200,
+        if (logErrors) {
+          console.error(
+            `${pathname} error (${status}):`,
+            error.message
+          );
+        }
 
-          content,
+        if (res.headersSent || res.destroyed) {
+          return;
+        }
 
-          contentType
+        const publicMessage =
+          status >= 500 &&
+          process.env.NODE_ENV === "production"
+            ? "The server could not complete the request. Check the server logs."
+            : error.message || "Server error.";
+
+        return sendJSON(
+          res,
+          status,
+          { error: publicMessage }
         );
       }
+    }
+  );
 
-      send(
-        res,
+  server.requestTimeout = 180000;
+  server.headersTimeout = 30000;
+  server.keepAliveTimeout = 5000;
 
-        404,
+  return server;
+}
 
-        "Not found",
+/* ---------- Startup ---------- */
 
-        "text/plain; charset=utf-8"
-      );
-    } catch (error) {
-      console.error(
-        `${pathname} error:`,
-        error.message
-      );
+function start() {
+  validateConfiguration();
 
-      if (
-        res.headersSent ||
-        res.destroyed
-      ) {
-        return;
-      }
+  const server = createAppServer();
 
-      const status =
-        Number.isInteger(error.status) &&
-        error.status >= 400 &&
-        error.status <= 599
-          ? error.status
-          : 500;
+  server.listen(PORT, HOST, () => {
+    console.log("");
+    console.log("Learning4Kids Football Development");
+    console.log("----------------------------------");
 
-      sendJSON(
-        res,
-
-        status,
-
-        {
-          error:
-            error.message ||
-            "Server error.",
-        }
+    for (const [name, path] of [
+      ["Overview", "/overview"],
+      ["Dashboard", "/dashboard"],
+      ["Google Forms", "/forms"],
+      ["Sessions", "/sessions"],
+      ["Live", "/live"],
+      ["Guide", "/guide"],
+      ["OpenAI", "/analysis"],
+      ["Health", "/healthz"],
+    ]) {
+      console.log(
+        `${name}: http://${HOST}:${PORT}${path}`
       );
     }
+
+    console.log("");
+  });
+
+  server.on("error", (error) => {
+    console.error("HTTP server error:", error.message);
+
+    process.exitCode = 1;
+  });
+
+  let shuttingDown = false;
+
+  function shutdown(signal) {
+    if (shuttingDown) {
+      return;
+    }
+
+    shuttingDown = true;
+
+    console.log(`${signal} received. Closing server…`);
+
+    const timeout = setTimeout(() => {
+      server.closeAllConnections();
+
+      process.exit(1);
+    }, 30000);
+
+    timeout.unref();
+
+    server.close((error) => {
+      clearTimeout(timeout);
+
+      if (error) {
+        console.error(error.message);
+
+        process.exitCode = 1;
+      }
+    });
+
+    server.closeIdleConnections();
   }
+
+  process.once("SIGTERM", () => shutdown("SIGTERM"));
+  process.once("SIGINT", () => shutdown("SIGINT"));
+}
+
+const isMain = Boolean(
+  process.argv[1] &&
+  import.meta.url ===
+    pathToFileURL(process.argv[1]).href
 );
 
-server.listen(PORT, HOST, () => {
-  console.log("");
+if (isMain) {
+  try {
+    start();
+  } catch (error) {
+    console.error("Startup failed:", error.message);
 
-  console.log(
-    "Learning4Kids Dashboard v0.6.0"
-  );
-
-  console.log(
-    "--------------------------------"
-  );
-
-  console.log(
-    `Dashboard: http://${HOST}:${PORT}`
-  );
-
-  console.log(
-    `Sessions:  http://${HOST}:${PORT}/sessions`
-  );
-
-  console.log(
-    `Guide:     http://${HOST}:${PORT}/guide`
-  );
-
-  console.log(
-    `Analysis:  http://${HOST}:${PORT}/analysis`
-  );
-
-  console.log("");
-});
+    process.exitCode = 1;
+  }
+}

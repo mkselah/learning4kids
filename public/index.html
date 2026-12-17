@@ -1,28 +1,32 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+
   <meta charset="UTF-8">
 
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0"
+    content="width=device-width, initial-scale=1"
   >
 
-  <title>Dashboard</title>
-
-  <link
-    rel="stylesheet"
-    href="/style.css"
+  <meta
+    name="theme-color"
+    content="#2d6cdf"
   >
+
+  <title>Football dashboard</title>
+
+  <link rel="stylesheet" href="/style.css">
+
+  <link rel="stylesheet" href="/dashboard.css">
+
 </head>
 
 <body>
 
   <header>
 
-    <h1 id="title">
-      Dashboard
-    </h1>
+    <h1>⚽ Football dashboard</h1>
 
     <div class="row">
 
@@ -48,11 +52,12 @@
 
       </nav>
 
-      <a
-        class="nav-link"
-        href="/sessions"
-      >
+      <a class="nav-link" href="/sessions">
         ⚽ Sessions
+      </a>
+
+      <a class="nav-link" href="/live">
+        🔴 Live
       </a>
 
       <a
@@ -63,10 +68,7 @@
         📖 Guide
       </a>
 
-      <a
-        class="nav-link"
-        href="/analysis"
-      >
+      <a class="nav-link" href="/analysis">
         🧠 Analysis
       </a>
 
@@ -74,57 +76,720 @@
 
   </header>
 
-  <section class="controls row">
+  <main class="dashboard">
 
-    <button
-      id="reloadBtn"
-      type="button"
-    >
-      ↻ Refresh
-    </button>
+    <!-- Filters -->
+
+    <section class="card">
+
+      <div class="heading">
+
+        <h2 id="dashboardTitle">
+          Performance overview
+        </h2>
+
+        <button
+          id="reloadBtn"
+          type="button"
+        >
+          ↻ Refresh
+        </button>
+
+      </div>
+
+      <p
+        id="status"
+        class="subtle"
+        role="status"
+        aria-live="polite"
+      >
+        Loading…
+      </p>
+
+      <fieldset id="filters">
+
+        <div
+          class="view-switch"
+          id="viewSwitch"
+        >
+
+          <button
+            type="button"
+            data-mode="combined"
+            class="active"
+          >
+            Combined
+          </button>
+
+          <button
+            type="button"
+            data-mode="forms"
+          >
+            Google Forms
+          </button>
+
+          <button
+            type="button"
+            data-mode="observations"
+          >
+            Observations
+          </button>
+
+        </div>
+
+        <div class="filter-grid">
+
+          <label>
+
+            Period
+
+            <select id="period">
+
+              <option value="all">
+                All time
+              </option>
+
+              <option value="7">
+                Last 7 days
+              </option>
+
+              <option value="30">
+                Last 30 days
+              </option>
+
+              <option value="90">
+                Last 90 days
+              </option>
+
+              <option value="180">
+                Last 180 days
+              </option>
+
+              <option value="365">
+                Last 365 days
+              </option>
+
+              <option value="custom">
+                Custom dates
+              </option>
+
+            </select>
+
+          </label>
+
+          <label>
+
+            Skill
+
+            <select id="skill"></select>
+
+          </label>
+
+          <label id="fromField" hidden>
+
+            From
+
+            <input
+              id="from"
+              type="date"
+            >
+
+          </label>
+
+          <label id="toField" hidden>
+
+            To
+
+            <input
+              id="to"
+              type="date"
+            >
+
+          </label>
+
+          <label>
+
+            Session type
+
+            <select id="type"></select>
+
+          </label>
+
+          <label>
+
+            Opponent level
+
+            <select id="level"></select>
+
+          </label>
+
+        </div>
+
+        <details class="extra-filters">
+
+          <summary>
+            More filters and chart settings
+          </summary>
+
+          <div class="filter-grid">
+
+            <label>
+
+              Playing position
+
+              <select id="position"></select>
+
+            </label>
+
+            <label>
+
+              Video analysis
+
+              <select id="video"></select>
+
+            </label>
+
+            <label>
+
+              Observation origin
+
+              <select id="origin">
+
+                <option value="all">
+                  Sessions + skill log
+                </option>
+
+                <option value="sessions">
+                  Finished sessions only
+                </option>
+
+                <option value="historical">
+                  Skill log only
+                </option>
+
+              </select>
+
+            </label>
+
+            <label>
+
+              Moving average / trend window
+
+              <select id="windowSize">
+
+                <option value="3">
+                  3 recorded dates
+                </option>
+
+                <option value="5">
+                  5 recorded dates
+                </option>
+
+                <option value="10">
+                  10 recorded dates
+                </option>
+
+              </select>
+
+            </label>
+
+          </div>
+
+          <label class="check">
+
+            <input
+              id="showMoving"
+              type="checkbox"
+              checked
+            >
+
+            Show moving averages
+
+          </label>
+
+          <label class="check">
+
+            <input
+              id="observedOnly"
+              type="checkbox"
+            >
+
+            Hide skills without ratings or observations
+
+          </label>
+
+        </details>
+
+      </fieldset>
+
+      <div class="toolbar">
+
+        <button
+          id="resetBtn"
+          type="button"
+        >
+          Reset filters
+        </button>
+
+        <a
+          id="originalLink"
+          href="/forms"
+        >
+          Original Google Form dashboard ↗
+        </a>
+
+      </div>
+
+    </section>
 
     <div
-      id="filters"
-      class="row"
+      id="message"
+      class="message"
+      role="alert"
+      hidden
     ></div>
 
-    <span
-      id="status"
-      role="status"
-    ></span>
+    <div
+      id="warnings"
+      class="message warning"
+      hidden
+    ></div>
 
-  </section>
+    <div id="content" hidden>
 
-  <section
-    id="kpis"
-    class="kpis"
-  ></section>
+      <!-- Overview -->
 
-  <section
-    id="latest"
-    hidden
-  ></section>
+      <section class="card">
 
-  <main id="sections"></main>
+        <div class="heading">
 
-  <details class="panel">
+          <h2>📊 Overview</h2>
 
-    <summary>
-      📋 Data
-    </summary>
+          <span
+            id="assessmentBadge"
+            class="badge"
+          ></span>
 
-    <p id="tableNote"></p>
+        </div>
 
-    <div class="table-wrap">
+        <div id="overview"></div>
 
-      <table id="dataTable"></table>
+        <div class="explanation">
+
+          <b>Google Forms</b> show submitted ratings.
+
+          <br>
+
+          <b>Calculated observations</b> use recorded
+          football actions.
+
+          <br>
+
+          These results are never averaged together.
+
+        </div>
+
+      </section>
+
+      <!-- Development -->
+
+      <section
+        id="developmentCard"
+        class="card"
+      >
+
+        <h2>📈 Development over time</h2>
+
+        <p class="subtle">
+          Select a chart point to inspect that date.
+          Use the chart legend to show or hide lines.
+        </p>
+
+        <div id="ratingChartBlock">
+
+          <h3>Google Form ratings</h3>
+
+          <div class="dashboard-chart">
+
+            <canvas
+              id="formChart"
+              aria-label="Google Form ratings over time"
+            ></canvas>
+
+          </div>
+
+          <p
+            id="formChartEmpty"
+            class="empty"
+            hidden
+          ></p>
+
+        </div>
+
+        <div id="observationChartBlock">
+
+          <h3>Calculated raw percentage</h3>
+
+          <div class="dashboard-chart">
+
+            <canvas
+              id="percentageChart"
+              aria-label="Calculated percentage over time"
+            ></canvas>
+
+          </div>
+
+          <p
+            id="percentageChartEmpty"
+            class="empty"
+            hidden
+          ></p>
+
+          <h3 id="scoreChartTitle">
+            Calculated ratings
+          </h3>
+
+          <div class="dashboard-chart">
+
+            <canvas
+              id="scoreChart"
+              aria-label="Calculated rating over time"
+            ></canvas>
+
+          </div>
+
+          <p
+            id="scoreChartEmpty"
+            class="empty"
+            hidden
+          ></p>
+
+        </div>
+
+        <div
+          id="chartSelection"
+          class="chart-selection"
+          hidden
+        ></div>
+
+      </section>
+
+      <!-- Skill comparison -->
+
+      <section class="card">
+
+        <h2>🎯 Skill comparison</h2>
+
+        <p class="subtle">
+          Select a skill name to focus the dashboard.
+          Scroll horizontally for more statistics.
+        </p>
+
+        <div
+          id="skillTable"
+          class="table-wrap"
+        ></div>
+
+      </section>
+
+      <!-- Distribution -->
+
+      <section
+        id="distributionCard"
+        class="card"
+      >
+
+        <h2>⚽ Action distribution</h2>
+
+        <div id="distribution"></div>
+
+        <div id="rates"></div>
+
+      </section>
+
+      <!-- Coverage -->
+
+      <section
+        id="coverageCard"
+        class="card"
+      >
+
+        <h2>📋 Coverage and consistency</h2>
+
+        <div id="coverage"></div>
+
+        <p class="subtle">
+          Coverage measures observation volume,
+          not statistical confidence.
+          Low variation does not necessarily mean
+          good performance.
+        </p>
+
+      </section>
+
+      <!-- Heatmap -->
+
+      <details
+        id="heatmapCard"
+        class="card"
+        open
+      >
+
+        <summary>🟩 Skill heatmap</summary>
+
+        <p class="subtle">
+          Action-weighted raw percentages by month.
+          Grey means no data. A dotted outline indicates
+          fewer than 10 actions.
+        </p>
+
+        <div
+          id="heatmap"
+          class="table-wrap"
+        ></div>
+
+        <div class="heat-legend">
+
+          <span class="heat-1">0–19%</span>
+
+          <span class="heat-2">20–39%</span>
+
+          <span class="heat-3">40–59%</span>
+
+          <span class="heat-4">60–79%</span>
+
+          <span class="heat-5">80–100%</span>
+
+        </div>
+
+      </details>
+
+      <!-- Comparisons -->
+
+      <details
+        id="comparisonCard"
+        class="card"
+        open
+      >
+
+        <summary>⚖️ Performance comparisons</summary>
+
+        <p class="subtle">
+          Select one skill for the most comparable results.
+          Different groups may contain different skills.
+        </p>
+
+        <h3>Training versus matches</h3>
+
+        <div id="typeComparison"></div>
+
+        <h3>Opponent level</h3>
+
+        <div id="levelComparison"></div>
+
+        <h3>Playing position</h3>
+
+        <div id="positionComparison"></div>
+
+        <div id="originBlock">
+
+          <h3>Skill log versus finished sessions</h3>
+
+          <div id="originComparison"></div>
+
+        </div>
+
+      </details>
+
+      <!-- Halves -->
+
+      <details
+        id="halfCard"
+        class="card"
+        open
+      >
+
+        <summary>⏱ First half versus second half</summary>
+
+        <div id="halves"></div>
+
+        <p class="subtle">
+          Only timestamped match and tournament actions
+          are included. Manual actions are not assigned
+          an artificial playing period.
+        </p>
+
+      </details>
+
+      <!-- Sessions -->
+
+      <details
+        id="sessionsCard"
+        class="card"
+      >
+
+        <summary id="sessionHeading">
+          📅 Session drill-down
+        </summary>
+
+        <p class="subtle">
+          Historical skill logs are grouped by date and
+          may contain multiple sessions.
+        </p>
+
+        <div id="sessionList"></div>
+
+      </details>
+
+      <!-- Google Forms -->
+
+      <details
+        id="formsCard"
+        class="card"
+      >
+
+        <summary id="formHeading">
+          📝 Google Form reviews
+        </summary>
+
+        <div id="formList"></div>
+
+      </details>
+
+      <!-- Raw observations -->
+
+      <details
+        id="rawObservationCard"
+        class="card"
+      >
+
+        <summary>
+          📋 Raw observation data
+        </summary>
+
+        <div
+          id="rawObservations"
+          class="table-wrap"
+        ></div>
+
+      </details>
+
+      <!-- Original spreadsheet data -->
+
+      <details
+        id="rawFormCard"
+        class="card"
+      >
+
+        <summary>
+          📋 Original Google Form data
+        </summary>
+
+        <div
+          class="table-wrap"
+          id="rawForms"
+        ></div>
+
+      </details>
+
+      <!-- Explanation -->
+
+      <details class="card">
+
+        <summary>
+          ℹ️ Understanding your statistics
+        </summary>
+
+        <div class="explanation">
+
+          <h3>Google Form ratings</h3>
+
+          <p>
+            Average submitted ratings on the 1–5 scale.
+            Every review contributes equally.
+          </p>
+
+          <h3>Calculated observations</h3>
+
+          <p>
+            Every recorded action receives 0–3 points.
+            Each action has equal weight.
+          </p>
+
+          <p>
+            Percentage = points earned ÷ maximum points × 100.
+          </p>
+
+          <p>
+            Weekly ratings use average points per action.
+            Monthly ratings use the existing percentage bands.
+          </p>
+
+          <h3>Trend requirements</h3>
+
+          <ul>
+
+            <li>
+              Google Forms: at least 3 reviews in each window.
+            </li>
+
+            <li>
+              Calculated observations: at least
+              10 actions in each window.
+            </li>
+
+            <li>
+              Form changes of 0.10 are meaningful;
+              0.30 indicates a larger change.
+            </li>
+
+            <li>
+              Observation changes of 3 percentage points
+              indicate movement; 8 indicate a larger change.
+            </li>
+
+            <li>
+              Trends compare the latest selected number
+              of recorded dates against the preceding
+              recorded dates.
+            </li>
+
+          </ul>
+
+          <h3>Moving averages</h3>
+
+          <p>
+            Moving averages use the last 3, 5 or 10
+            recorded dates. Each recorded date receives
+            equal weight in the moving average.
+          </p>
+
+          <h3>Missing observations</h3>
+
+          <p>
+            Missing actions and notes-only observations
+            receive no numerical score.
+            A recorded zero-point action is a valid result.
+          </p>
+
+          <h3>Historical data</h3>
+
+          <p>
+            Historical records without a verified skill
+            or action distribution are displayed but
+            excluded from calculated statistics.
+          </p>
+
+        </div>
+
+      </details>
 
     </div>
 
-  </details>
+  </main>
 
   <script
-    src="https://cdn.jsdelivr.net/npm/chart.js@4"
+    src="https://cdn.jsdelivr.net/npm/chart.js@4.4.9/dist/chart.umd.min.js"
   ></script>
 
   <script

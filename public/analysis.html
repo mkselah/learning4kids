@@ -1,88 +1,346 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
+
+  <meta charset="UTF-8">
 
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0"
-  />
+    content="width=device-width, initial-scale=1"
+  >
 
-  <title>Notes analysis</title>
+  <meta name="theme-color" content="#2d6cdf">
 
-  <link
-    rel="stylesheet"
-    href="/style.css"
-  />
+  <title>Football analysis · Learning4Kids</title>
 
-  <link
-    rel="stylesheet"
-    href="/analysis.css"
-  />
+  <link rel="stylesheet" href="/style.css">
+
+  <link rel="stylesheet" href="/analysis.css">
+
 </head>
 
 <body>
 
   <header>
 
-    <h1>
-      🧠 Notes analysis
-    </h1>
+    <h1>🧠 Football analysis</h1>
 
     <div class="row">
 
-      <a
-        class="nav-link"
-        href="/guide#monthly"
-      >
-        📖 Guide
+      <a class="nav-link" href="/">
+        Dashboard
       </a>
 
-      <a
-        class="nav-link"
-        href="/#monthly"
-      >
-        ← Dashboard
+      <a class="nav-link" href="/sessions">
+        ⚽ Sessions
+      </a>
+
+      <a class="nav-link" href="/guide">
+        📖 Guide
       </a>
 
     </div>
 
   </header>
 
-  <section class="bar">
+  <main class="analysis-page">
 
-    <label for="session">
-      Session date
-    </label>
+    <section class="card">
 
-    <select id="session"></select>
+      <div class="heading">
 
-    <button
-      id="analyzeBtn"
-      type="button"
-      class="primary"
-      disabled
-    >
-      Analyze
-    </button>
+        <h2>AI development analysis</h2>
 
-    <span
-      id="status"
-      class="muted"
+        <button id="refreshBtn" type="button">
+          ↻ Refresh
+        </button>
+
+      </div>
+
+      <p id="modelInfo" class="subtle"></p>
+
+      <fieldset id="filters">
+
+        <div class="form-grid">
+
+          <label>
+
+            Assessment
+
+            <select id="source">
+
+              <option value="combined">
+                Weekly + monthly
+              </option>
+
+              <option value="weekly">
+                Weekly
+              </option>
+
+              <option value="monthly">
+                Monthly
+              </option>
+
+            </select>
+
+          </label>
+
+          <label>
+
+            Analysis period
+
+            <select id="period">
+
+              <option value="single">
+                Single session
+              </option>
+
+              <option value="last3">
+                Last 3 sessions
+              </option>
+
+              <option value="last5" selected>
+                Last 5 sessions
+              </option>
+
+              <option value="last10">
+                Last 10 sessions
+              </option>
+
+              <option value="days7">
+                Last 7 days
+              </option>
+
+              <option value="days30">
+                Last 30 days
+              </option>
+
+              <option value="days90">
+                Last 90 days
+              </option>
+
+              <option value="months6">
+                Last 6 months
+              </option>
+
+              <option value="custom">
+                Custom period
+              </option>
+
+              <option value="season">
+                Entire current season
+              </option>
+
+            </select>
+
+          </label>
+
+          <label id="sessionField" class="full" hidden>
+
+            Session
+
+            <select id="session"></select>
+
+          </label>
+
+          <label id="fromField" hidden>
+
+            From
+
+            <input id="from" type="date">
+
+          </label>
+
+          <label id="toField" hidden>
+
+            To
+
+            <input id="to" type="date">
+
+          </label>
+
+          <label>
+
+            AI response language
+
+            <select id="language">
+
+              <option value="en">
+                🇬🇧 English
+              </option>
+
+              <option value="da">
+                🇩🇰 Dansk
+              </option>
+
+            </select>
+
+          </label>
+
+        </div>
+
+        <div class="options">
+
+          <label>
+
+            <input id="compare" type="checkbox" checked>
+
+            Compare with previous observations
+
+          </label>
+
+          <label>
+
+            <input id="followUp" type="checkbox">
+
+            Follow up on earlier recommendations
+
+          </label>
+
+          <label>
+
+            <input id="includeHistorical" type="checkbox">
+
+            Include historical skill logs
+
+          </label>
+
+          <label>
+
+            <input id="includeNotes" type="checkbox" checked>
+
+            Include notes and player reflections
+
+          </label>
+
+        </div>
+
+      </fieldset>
+
+      <p class="subtle">
+
+        Weekly and monthly ratings are kept separate.
+        Finished sessions include saved live actions.
+        Historical skill logs are grouped by source and date
+        and may represent multiple sessions.
+
+      </p>
+
+      <button
+        id="previewBtn"
+        class="wide"
+        type="button"
+      >
+        📋 Preview analysis data
+      </button>
+
+    </section>
+
+    <div
+      id="message"
       role="status"
-    ></span>
+      aria-live="polite"
+      hidden
+    ></div>
 
-  </section>
+    <section id="previewCard" class="card" hidden>
 
-  <main
-    id="result"
-    class="page"
-  ></main>
+      <h2>Analysis overview</h2>
 
-  <script
-    type="module"
-    src="/analysis.js"
-  ></script>
+      <div id="previewSummary"></div>
+
+      <div id="skillsTable" class="table-wrap"></div>
+
+      <details>
+
+        <summary>🔍 Exact football data sent to OpenAI</summary>
+
+        <pre id="previewText"></pre>
+
+      </details>
+
+      <details>
+
+        <summary>AI coaching instructions</summary>
+
+        <pre id="instructions"></pre>
+
+      </details>
+
+      <p class="privacy">
+
+        Review the preview before sending.
+        Remove names and sensitive information from notes.
+        The application excludes dedicated video URL,
+        location, session title and opponent name fields.
+        Free-text notes may still contain personal information.
+
+      </p>
+
+      <div id="outdated"></div>
+
+      <button
+        class="primary wide"
+        id="generateBtn"
+        type="button"
+        disabled
+      >
+        🧠 Generate analysis
+      </button>
+
+      <button
+        class="wide"
+        id="regenerateBtn"
+        type="button"
+        hidden
+      >
+        Generate new version
+      </button>
+
+    </section>
+
+    <section id="result"></section>
+
+    <details class="card" id="historyPanel">
+
+      <summary id="historyHeading">
+        📚 Analysis history
+      </summary>
+
+      <div id="history"></div>
+
+    </details>
+
+    <details class="card">
+
+      <summary>💰 OpenAI usage and estimated cost</summary>
+
+      <div id="usage"></div>
+
+    </details>
+
+    <details class="card" id="legacyPanel">
+
+      <summary>🗄 Original Notes analysis archive</summary>
+
+      <p class="subtle">
+
+        Previous analyses are read-only.
+        No original spreadsheet records are replaced.
+
+      </p>
+
+      <button id="legacyBtn" type="button">
+        Load original analyses
+      </button>
+
+      <div id="legacy"></div>
+
+    </details>
+
+  </main>
+
+  <script type="module" src="/analysis.js"></script>
 
 </body>
 </html>

@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+  >
+
+  <meta
+    name="theme-color"
+    content="#12346b"
+  >
+
+  <title>Live observation · Learning4Kids</title>
+
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/live.css">
+</head>
+
+<body>
+
+  <header>
+
+    <h1>⚽ Live observation</h1>
+
+    <div class="row">
+
+      <a class="nav-link" href="/">
+        Dashboard
+      </a>
+
+      <a class="nav-link" href="/sessions">
+        Sessions
+      </a>
+
+      <a class="nav-link" href="/guide">
+        Guide
+      </a>
+
+    </div>
+
+  </header>
+
+  <main class="live-page">
+
+    <div
+      id="message"
+      class="message"
+      role="status"
+      aria-live="polite"
+      hidden
+    ></div>
+
+    <div
+      id="storageWarning"
+      class="message warning"
+      role="alert"
+      hidden
+    ></div>
+
+    <div
+      id="loading"
+      class="card empty"
+      hidden
+    >
+      Loading…
+    </div>
+
+    <!-- Session selection -->
+
+    <section id="selectionView">
+
+      <section class="card">
+
+        <div class="section-title">
+
+          <h2>Start live observation</h2>
+
+          <button id="refreshBtn" type="button">
+            ↻ Refresh
+          </button>
+
+        </div>
+
+        <p class="muted-text">
+          Select an active session or create a new session first.
+          Save normal session changes before entering live mode.
+        </p>
+
+        <a class="primary-link" href="/sessions">
+          ＋ Create or manage sessions
+        </a>
+
+      </section>
+
+      <section id="localDraftSection" hidden>
+
+        <h2>Drafts on this device</h2>
+
+        <div id="localDraftList"></div>
+
+      </section>
+
+      <section>
+
+        <h2>Active sessions</h2>
+
+        <div id="activeList"></div>
+
+      </section>
+
+      <details class="card">
+
+        <summary>📋 Finished sessions and timelines</summary>
+
+        <div id="finishedList"></div>
+
+      </details>
+
+    </section>
+
+    <!-- Live observation -->
+
+    <section id="liveView" hidden>
+
+      <section class="live-toolbar">
+
+        <div class="timer-row">
+
+          <div class="timer-information">
+
+            <div id="liveTitle" class="live-title"></div>
+
+            <div id="liveInformation" class="live-information"></div>
+
+          </div>
+
+          <div
+            id="timer"
+            class="timer"
+            role="timer"
+          >
+            00:00
+          </div>
+
+        </div>
+
+        <div class="timer-controls">
+
+          <button
+            id="timerBtn"
+            class="start-btn"
+            type="button"
+          >
+            ▶ Start
+          </button>
+
+          <select
+            id="period"
+            aria-label="Current session period"
+          ></select>
+
+        </div>
+
+        <div class="status-row">
+
+          <span id="connectionStatus"></span>
+
+          <span id="draftStatus"></span>
+
+        </div>
+
+        <div
+          id="lastAction"
+          class="last-action"
+          aria-live="polite"
+        ></div>
+
+      </section>
+
+      <!-- Recovery -->
+
+      <section
+        id="pendingPanel"
+        class="card recovery"
+        hidden
+      >
+
+        <h3>⚠ Save confirmation pending</h3>
+
+        <p>
+          Your request may already have reached Google Sheets.
+          Retry the original request without changing its contents.
+        </p>
+
+        <div class="row">
+
+          <button
+            id="retryBtn"
+            type="button"
+            class="primary"
+          >
+            Retry original save
+          </button>
+
+          <button
+            id="pendingTimelineBtn"
+            type="button"
+          >
+            Check saved timeline
+          </button>
+
+        </div>
+
+      </section>
+
+      <section
+        id="conflictPanel"
+        class="card recovery"
+        hidden
+      >
+
+        <h3>⚠ Draft conflict</h3>
+
+        <p id="conflictReason"></p>
+
+        <p>
+          Download your draft before discarding it.
+          Your local data has not been overwritten.
+        </p>
+
+        <button
+          id="discardBtn"
+          type="button"
+          class="danger"
+        >
+          Discard local live draft
+        </button>
+
+      </section>
+
+      <!-- Settings -->
+
+      <details class="card settings">
+
+        <summary>⚙ Settings and draft recovery</summary>
+
+        <label class="check-label">
+
+          <input id="vibration" type="checkbox">
+
+          Vibrate when recording actions
+
+        </label>
+
+        <label class="check-label">
+
+          <input id="compact" type="checkbox">
+
+          Compact skill cards
+
+        </label>
+
+        <div class="row">
+
+          <button id="checkBtn" type="button">
+            Check saved revision
+          </button>
+
+          <button id="downloadBtn" type="button">
+            Download draft
+          </button>
+
+          <button id="savedTimelineBtn" type="button">
+            Saved events
+          </button>
+
+        </div>
+
+        <p class="muted-text">
+          Live observations are stored on this device until
+          you finish the session. Do not clear browser storage
+          or edit this session from another device.
+        </p>
+
+      </details>
+
+      <!-- Scoring -->
+
+      <section id="recordView">
+
+        <div id="skillCards"></div>
+
+        <section
+          id="emptySkills"
+          class="card empty"
+          hidden
+        >
+
+          <h3>No skills selected</h3>
+
+          <p>Add skills individually or use your favourites.</p>
+
+          <button
+            id="emptyAddBtn"
+            type="button"
+            class="primary"
+          >
+            ＋ Add skills
+          </button>
+
+        </section>
+
+        <details
+          id="timelineDetails"
+          class="card"
+        >
+
+          <summary id="timelineHeading">
+            Timeline
+          </summary>
+
+          <div id="draftTimeline"></div>
+
+        </details>
+
+      </section>
+
+      <!-- Review -->
+
+      <section id="reviewView" hidden>
+
+        <section class="card">
+
+          <h2>📋 Live session review</h2>
+
+          <p class="muted-text">
+            The timer is paused. Review your observations
+            before saving everything to Google Sheets.
+          </p>
+
+          <div id="reviewSummary"></div>
+
+        </section>
+
+        <div id="reviewSkills"></div>
+
+        <section class="card">
+
+          <h3>⏱ Recorded timeline</h3>
+
+          <div id="reviewTimeline"></div>
+
+        </section>
+
+      </section>
+
+      <!-- Sticky actions -->
+
+      <div id="liveActions" class="live-actions">
+
+        <div id="recordActions" class="action-grid">
+
+          <button id="undoBtn" type="button">
+            ↶ Undo
+          </button>
+
+          <button id="noteBtn" type="button">
+            📝 Note
+          </button>
+
+          <button id="momentBtn" type="button">
+            ★ Mark
+          </button>
+
+          <button id="addBtn" type="button">
+            ＋ Skill
+          </button>
+
+        </div>
+
+        <button
+          id="reviewBtn"
+          type="button"
+          class="finish-btn"
+        >
+          Review and finish
+        </button>
+
+        <div
+          id="reviewActions"
+          class="review-actions"
+          hidden
+        >
+
+          <button
+            id="backBtn"
+            type="button"
+          >
+            ← Back
+          </button>
+
+          <button
+            id="finishBtn"
+            type="button"
+            class="finish-btn"
+          >
+            Save and finish
+          </button>
+
+        </div>
+
+      </div>
+
+    </section>
+
+    <!-- Saved timeline -->
+
+    <section id="savedView" hidden>
+
+      <section class="card">
+
+        <div class="section-title">
+
+          <h2>Saved live timeline</h2>
+
+          <a href="/live">← Live</a>
+
+        </div>
+
+        <div id="savedSummary"></div>
+
+        <div id="savedEvents"></div>
+
+      </section>
+
+      <a class="primary-link" href="/sessions">
+        Open session management
+      </a>
+
+    </section>
+
+    <!-- Confirmation -->
+
+    <section id="successView" hidden>
+
+      <section class="card success-card">
+
+        <h2>✓ Session saved and finished</h2>
+
+        <div id="successSummary"></div>
+
+        <div class="row">
+
+          <button
+            id="successTimelineBtn"
+            type="button"
+            class="primary"
+          >
+            View saved timeline
+          </button>
+
+          <a class="primary-link" href="/sessions">
+            Sessions and AI analysis
+          </a>
+
+        </div>
+
+      </section>
+
+    </section>
+
+  </main>
+
+  <!-- Skill selector -->
+
+  <dialog id="skillDialog">
+
+    <div class="section-title">
+
+      <h2>Add skills</h2>
+
+      <button id="closeSkills" type="button">
+        Close
+      </button>
+
+    </div>
+
+    <input
+      id="skillSearch"
+      type="search"
+      placeholder="Search skills or sections…"
+      aria-label="Search skills"
+    >
+
+    <select
+      id="skillSource"
+      aria-label="Assessment source"
+    >
+
+      <option value="all">Weekly and monthly</option>
+      <option value="weekly">Weekly</option>
+      <option value="monthly">Monthly</option>
+
+    </select>
+
+    <button
+      id="favouritesBtn"
+      class="favourites-btn"
+      type="button"
+    >
+      ★ Add favourite skills
+    </button>
+
+    <div id="skillOptions"></div>
+
+  </dialog>
+
+  <!-- Quick note -->
+
+  <dialog id="noteDialog">
+
+    <form id="noteForm">
+
+      <div class="section-title">
+
+        <h2>📝 Quick note</h2>
+
+        <button id="closeNote" type="button">
+          Cancel
+        </button>
+
+      </div>
+
+      <label for="noteSkill">Related skill</label>
+
+      <select id="noteSkill"></select>
+
+      <label for="noteText">Note</label>
+
+      <textarea
+        id="noteText"
+        rows="5"
+        maxlength="1000"
+        placeholder="Describe the situation…"
+        required
+      ></textarea>
+
+      <button class="primary full-width" type="submit">
+        Add timestamped note
+      </button>
+
+    </form>
+
+  </dialog>
+
+  <!-- Observation notes -->
+
+  <dialog id="observationDialog">
+
+    <form id="observationForm">
+
+      <div class="section-title">
+
+        <h2 id="observationTitle">Skill notes</h2>
+
+        <button id="closeObservation" type="button">
+          Cancel
+        </button>
+
+      </div>
+
+      <textarea
+        id="observationText"
+        maxlength="5000"
+        rows="7"
+        placeholder="Observation notes for this skill…"
+      ></textarea>
+
+      <button
+        class="primary full-width"
+        type="submit"
+      >
+        Apply skill notes
+      </button>
+
+    </form>
+
+  </dialog>
+
+  <noscript>
+    JavaScript is required for live observation.
+  </noscript>
+
+  <script type="module" src="/live.js"></script>
+
+</body>
+</html>

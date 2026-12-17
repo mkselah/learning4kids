@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1, viewport-fit=cover"
+  >
+
+  <meta name="theme-color" content="#12346b">
+
+  <meta
+    name="apple-mobile-web-app-capable"
+    content="yes"
+  >
+
+  <meta
+    name="apple-mobile-web-app-title"
+    content="Learning4Kids"
+  >
+
+  <title>Learning4Kids · Development</title>
+
+  <link rel="manifest" href="/manifest.webmanifest">
+
+  <link rel="apple-touch-icon" href="/icon-192.png">
+
+  <link rel="stylesheet" href="/style.css">
+
+  <link rel="stylesheet" href="/overview.css">
+</head>
+
+<body>
+
+  <header>
+
+    <h1>⚽ Learning4Kids</h1>
+
+    <div class="row">
+
+      <a class="nav-link" href="/dashboard">
+        Dashboard
+      </a>
+
+      <a class="nav-link" href="/sessions">
+        Sessions
+      </a>
+
+      <a class="nav-link" href="/live">
+        🔴 Live
+      </a>
+
+      <a class="nav-link" href="/guide">
+        Guide
+      </a>
+
+      <a class="nav-link" href="/analysis">
+        AI
+      </a>
+
+    </div>
+
+  </header>
+
+  <main class="development">
+
+    <section class="hero">
+
+      <div>
+
+        <div class="eyebrow">
+          PLAYER DEVELOPMENT
+        </div>
+
+        <h2>My football journey</h2>
+
+        <p id="subtitle">
+          Loading your development…
+        </p>
+
+      </div>
+
+      <button id="refreshBtn" type="button">
+        ↻ Refresh
+      </button>
+
+    </section>
+
+    <div class="quick-actions">
+
+      <a href="/sessions">
+        ＋ Session
+      </a>
+
+      <a href="/live">
+        🔴 Live
+      </a>
+
+      <button id="quickGoalBtn" type="button">
+        🎯 Goal
+      </button>
+
+      <button id="installBtn" type="button" hidden>
+        Install app
+      </button>
+
+    </div>
+
+    <nav class="development-tabs" aria-label="Development">
+
+      <button data-page="overview" class="selected">
+        Overview
+      </button>
+
+      <button data-page="goals">
+        Goals
+      </button>
+
+      <button data-page="training">
+        Training
+      </button>
+
+      <button data-page="calendar">
+        Calendar
+      </button>
+
+      <button data-page="reports">
+        Reports
+      </button>
+
+    </nav>
+
+    <section class="card filters">
+
+      <label>
+
+        Assessment
+
+        <select id="source">
+
+          <option value="weekly">
+            Weekly skills
+          </option>
+
+          <option value="monthly">
+            Monthly skills
+          </option>
+
+        </select>
+
+      </label>
+
+      <label>
+
+        Month
+
+        <input id="month" type="month">
+
+      </label>
+
+    </section>
+
+    <div
+      id="message"
+      role="status"
+      aria-live="polite"
+    ></div>
+
+    <div id="warning" hidden></div>
+
+    <div id="content" hidden>
+
+      <!-- Overview -->
+
+      <section id="overviewPage">
+
+        <div id="summary"></div>
+
+        <div id="latest"></div>
+
+        <div class="two-columns">
+
+          <section class="card good">
+
+            <h2>📈 Most improved</h2>
+
+            <div id="improved"></div>
+
+          </section>
+
+          <section class="card good">
+
+            <h2>💪 Established strengths</h2>
+
+            <div id="strengths"></div>
+
+          </section>
+
+          <section class="card focus">
+
+            <h2>🎯 Development priorities</h2>
+
+            <div id="priorities"></div>
+
+          </section>
+
+          <section class="card attention">
+
+            <h2>👀 More observations needed</h2>
+
+            <div id="coverage"></div>
+
+          </section>
+
+        </div>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2>🎯 Current goals</h2>
+
+            <button data-go="goals">
+              Manage
+            </button>
+
+          </div>
+
+          <div id="currentGoals"></div>
+
+        </section>
+
+        <section class="card">
+
+          <h2>⚽ Performance by position</h2>
+
+          <div id="positions"></div>
+
+        </section>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2>🏆 Achievement timeline</h2>
+
+            <button id="addMilestoneBtn">
+              ＋ Add
+            </button>
+
+          </div>
+
+          <div id="timeline"></div>
+
+        </section>
+
+        <details class="card">
+
+          <summary>How development is calculated</summary>
+
+          <p>
+            Only finished sessions are included.
+            Saved live actions are counted once.
+          </p>
+
+          <p>
+            Most improved compares the selected month
+            with the previous calendar month.
+            Both months need at least 10 actions.
+          </p>
+
+          <p>
+            Established strengths require at least 80%,
+            10 actions and two observed sessions.
+          </p>
+
+          <p>
+            Development priorities are below 60%
+            with at least 10 actions.
+          </p>
+
+          <p>
+            Skills with fewer observations are not
+            automatically considered weaknesses.
+          </p>
+
+          <p>
+            Weekly and monthly calculations remain separate.
+            These thresholds are practical guidelines,
+            not statistical confidence levels.
+          </p>
+
+        </details>
+
+      </section>
+
+      <!-- Goals -->
+
+      <section id="goalsPage" hidden>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2>🎯 Development goals</h2>
+
+            <button id="newGoalBtn" class="primary">
+              ＋ New goal
+            </button>
+
+          </div>
+
+          <p class="subtle">
+            Progress is calculated automatically from
+            finished sessions, independently of the month filter.
+          </p>
+
+          <div id="goals"></div>
+
+        </section>
+
+        <section class="card">
+
+          <h2>🧠 AI recommendation follow-up</h2>
+
+          <p class="subtle">
+            Track your saved OpenAI recommendations.
+            No new AI request is made on this page.
+          </p>
+
+          <label>
+
+            Saved analysis
+
+            <select id="analysisSelect"></select>
+
+          </label>
+
+          <div id="recommendations"></div>
+
+          <a href="/analysis" class="text-link">
+            Open AI analysis →
+          </a>
+
+        </section>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2>🏅 Personal milestones</h2>
+
+            <button id="newMilestoneBtn">
+              ＋ Add
+            </button>
+
+          </div>
+
+          <div id="milestones"></div>
+
+        </section>
+
+      </section>
+
+      <!-- Training -->
+
+      <section id="trainingPage" hidden>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2>⚽ Training activities</h2>
+
+            <button id="newActivityBtn" class="primary">
+              ＋ Activity
+            </button>
+
+          </div>
+
+          <div id="trainingSummary"></div>
+
+          <div id="activities"></div>
+
+        </section>
+
+        <section class="card">
+
+          <h2>📚 Exercise library</h2>
+
+          <input
+            id="exerciseSearch"
+            type="search"
+            placeholder="Search exercises…"
+            aria-label="Search exercises"
+          >
+
+          <div id="exercises"></div>
+
+        </section>
+
+        <section class="card">
+
+          <h2>🧠 AI suggested exercises</h2>
+
+          <div id="aiExercises"></div>
+
+        </section>
+
+      </section>
+
+      <!-- Calendar -->
+
+      <section id="calendarPage" hidden>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <button id="previousMonthBtn">
+              ‹
+            </button>
+
+            <h2 id="calendarTitle">Calendar</h2>
+
+            <button id="nextMonthBtn">
+              ›
+            </button>
+
+          </div>
+
+          <div class="calendar-grid weekdays">
+
+            <span>Mon</span>
+            <span>Tue</span>
+            <span>Wed</span>
+            <span>Thu</span>
+            <span>Fri</span>
+            <span>Sat</span>
+            <span>Sun</span>
+
+          </div>
+
+          <div
+            id="calendarGrid"
+            class="calendar-grid"
+          ></div>
+
+          <p class="subtle">
+            🔵 Session · 🟢 Training · 🟠 Goal · 🏆 Milestone
+          </p>
+
+          <button id="todayBtn">
+            Today
+          </button>
+
+        </section>
+
+        <section class="card">
+
+          <div class="heading">
+
+            <h2 id="dayTitle">Select a date</h2>
+
+            <button id="calendarActivityBtn">
+              ＋ Training
+            </button>
+
+          </div>
+
+          <div id="dayEvents"></div>
+
+        </section>
+
+      </section>
+
+      <!-- Reports -->
+
+      <section id="reportsPage" hidden>
+
+        <section class="card no-print">
+
+          <div class="heading">
+
+            <h2>📄 Monthly report</h2>
+
+            <button id="pdfBtn" class="primary">
+              Save PDF
+            </button>
+
+          </div>
+
+          <p class="subtle">
+            Choose a month above, press Save PDF,
+            then select Save as PDF in the print window.
+          </p>
+
+        </section>
+
+        <div id="report"></div>
+
+        <section class="card evaluation-card">
+
+          <div class="heading">
+
+            <h2>👨‍👦 Parent versus player</h2>
+
+            <button
+              id="newEvaluationBtn"
+              class="no-print"
+            >
+              ＋ Parent rating
+            </button>
+
+          </div>
+
+          <p class="subtle">
+            Both ratings use the same 1–5 scale.
+            Only sessions with both ratings are included
+            in the comparison averages.
+          </p>
+
+          <div id="evaluations"></div>
+
+        </section>
+
+      </section>
+
+    </div>
+
+    <footer>
+
+      Learning4Kids · Football development
+
+      <p id="connection"></p>
+
+      <p>
+        iPhone: Share → Add to Home Screen.
+        Android: Browser menu → Install app.
+      </p>
+
+    </footer>
+
+  </main>
+
+  <!-- Shared dialog -->
+
+  <dialog id="editor">
+
+    <form id="editorForm">
+
+      <div class="heading">
+
+        <h2 id="editorTitle"></h2>
+
+        <button id="closeEditorBtn" type="button">
+          Cancel
+        </button>
+
+      </div>
+
+      <div id="editorFields"></div>
+
+      <div
+        id="editorMessage"
+        role="alert"
+      ></div>
+
+      <button
+        id="saveBtn"
+        type="submit"
+        class="primary full"
+      >
+        Save
+      </button>
+
+    </form>
+
+  </dialog>
+
+  <noscript>
+    JavaScript is required.
+  </noscript>
+
+  <script type="module" src="/overview.js"></script>
+
+</body>
+</html>
