@@ -1,9 +1,9 @@
 {
   "name": "learning4kids-dashboard",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
-  "description": "Football player development, live observations, session management, performance tracking and AI analysis",
+  "description": "Football development, manual session observations, statistics and AI analysis",
   "scripts": {
     "start": "node server.js",
     "dev": "node --env-file=.env server.js",
@@ -14,19 +14,13 @@
     "test:session": "node --test tests/session.test.js",
     "test:schema": "node --test tests/session-schema.test.js",
     "test:service": "node --test tests/session-service.test.js",
-    "test:live": "node --test tests/live.test.js",
-    "test:live-service": "node --test tests/live-service.test.js",
-    "test:live-http": "node --test tests/live-http.test.js",
-    "test:phase1": "node --test tests/scoring.test.js tests/skills.test.js tests/observation.test.js",
-    "test:phase2": "node --test tests/session.test.js tests/session-schema.test.js tests/session-service.test.js",
-    "test:phase3": "node --test tests/live.test.js tests/live-service.test.js tests/live-http.test.js",
-    "check": "node --check server.js && node --check public/api.js && node --check public/guide.js && node --check public/app.js && node --check public/analysis.js && node --check public/session-api.js && node --check public/sessions.js && node --check public/live-api.js && node --check public/live.js && node --check public/live-navigation.js && node --check shared/scoring.js && node --check shared/skills.js && node --check shared/skills-weekly.js && node --check shared/skills-monthly.js && node --check shared/observation.js && node --check shared/session.js && node --check shared/live.js && node --check lib/sheets.js && node --check lib/analysis.js && node --check lib/session-schema.js && node --check lib/session-store.js && node --check lib/session-service.js && node --check lib/session-analysis.js && node --check lib/live-schema.js && node --check lib/live-store.js && node --check lib/live-service.js && node --check scripts/upgrade-sessions.js && node --check scripts/upgrade-live.js && node --check tests/live.test.js && node --check tests/live-service.test.js && node --check tests/live-http.test.js",
+    "test:analysis": "node --test tests/analysis.test.js",
+    "test:development": "node --test tests/development.test.js",
+    "test:manual": "node --test tests/manual-http.test.js tests/session.test.js tests/session-schema.test.js tests/session-service.test.js tests/scoring.test.js tests/observation.test.js tests/analysis.test.js",
+    "check": "node --check server.js && node --check public/api.js && node --check public/guide.js && node --check public/app.js && node --check public/overview.js && node --check public/sessions.js && node --check public/draft-recovery.js && node --check public/analysis.js && node --check public/sw.js && node --check lib/dashboard.js && node --check lib/development.js && node --check lib/session-service.js && node --check lib/session-store.js && node --check shared/session.js && node --check shared/scoring.js && node --check shared/skills.js",
     "verify": "npm run check && npm test",
-    "extract:skills": "node scripts/extract-skills.js",
     "sessions:preview": "node --env-file=.env scripts/upgrade-sessions.js",
-    "sessions:upgrade": "node --env-file=.env scripts/upgrade-sessions.js --apply",
-    "live:preview": "node --env-file=.env scripts/upgrade-live.js",
-    "live:upgrade": "node --env-file=.env scripts/upgrade-live.js --apply"
+    "sessions:upgrade": "node --env-file=.env scripts/upgrade-sessions.js"
   },
   "engines": {
     "node": ">=20.6"

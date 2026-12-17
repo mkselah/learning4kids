@@ -4,45 +4,12 @@ import { timingSafeEqual } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 import {
-  loadFirstTab,
   parseSheetId,
-  appendRow,
   loadTabIfExists,
 } from "./lib/sheets.js";
 
 import {
-  SESSION_TAB,
-  SESSION_OBSERVATION_TAB,
-} from "./lib/session-schema.js";
-
-import {
-  SESSION_ANALYSIS_TAB,
-  getSessionAnalysis,
-  generateSessionAnalysis,
-  analysisOverview,
-  previewAnalysis,
-  generateAnalysis,
-} from "./lib/session-analysis.js";
-
-import {
-  AI_ANALYSIS_TAB,
-  validateAnalysisTables,
-} from "./lib/analysis-store.js";
-
-import {
-  readHistoricalEntries,
-  parseHistoricalDate,
-} from "./lib/analysis-data.js";
-
-import {
-  LIVE_EVENT_TAB,
-  validateLiveTableNames,
-} from "./lib/live-schema.js";
-
-import {
-  liveService,
   queuedSessionService,
-  sessionOperationQueue,
 } from "./lib/live-service.js";
 
 import {
@@ -54,31 +21,43 @@ import {
 } from "./lib/delete-session.js";
 
 import {
-  DEVELOPMENT_TAB,
   loadDevelopment,
   saveDevelopment,
   validateDevelopmentTables,
 } from "./lib/development.js";
 
 import {
-  isValidSkillSource,
-} from "./shared/skills.js";
+  getSessionAnalysis,
+  generateSessionAnalysis,
+  analysisOverview,
+  previewAnalysis,
+  generateAnalysis,
+} from "./lib/session-analysis.js";
 
 import {
-  LOG_HEADER,
-  prepareObservation,
-  createObservationRow,
-  observationSummary,
-  isValidSessionDate,
-} from "./shared/observation.js";
+  validateAnalysisTables,
+} from "./lib/analysis-store.js";
+
+import {
+  readHistoricalEntries,
+  parseHistoricalDate,
+} from "./lib/analysis-data.js";
 
 import {
   groupHistoricalSessions,
 } from "./shared/session.js";
 
+import {
+  isValidSessionDate,
+} from "./shared/observation.js";
+
+import {
+  isValidSkillSource,
+} from "./shared/skills.js";
+
 /* ---------- Configuration ---------- */
 
-const VERSION = "0.7.0";
+const VERSION = "0.8.0";
 
 const PORT = Number(process.env.PORT || 3000);
 
@@ -88,19 +67,18 @@ const HOST =
 
 const PASSWORD = process.env.APP_PASSWORD || "";
 
-const LOG_TAB = process.env.LOG_TAB || "Skill log";
+const MAX_BODY_BYTES = 2_000_000;
 
 const ANALYSIS_TAB =
   process.env.ANALYSIS_TAB || "Notes analysis";
 
-const MAX_BODY_BYTES = 2_000_000;
+const LOG_TAB =
+  process.env.LOG_TAB || "Skill log";
 
-const MAX_LIVE_BODY_BYTES = 8_000_000;
-
-const SOURCES = Object.freeze({
+const SOURCES = {
   weekly: parseSheetId(process.env.WEEKLY_SHEET_ID),
   monthly: parseSheetId(process.env.MONTHLY_SHEET_ID),
-});
+};
 
 function validateConfiguration() {
   if (
@@ -108,35 +86,21 @@ function validateConfiguration() {
     PORT < 1 ||
     PORT > 65535
   ) {
-    throw new Error("Invalid PORT configuration.");
+    throw new Error("Invalid PORT.");
   }
 
-  if (!SOURCES.weekly && !SOURCES.monthly) {
-    throw new Error(
-      "Missing WEEKLY_SHEET_ID and MONTHLY_SHEET_ID."
-    );
+  if (
+    !SOURCES.weekly &&
+    !SOURCES.monthly &&
+    !process.env.SESSION_SHEET_ID
+  ) {
+    throw new Error("No spreadsheet configured.");
   }
 
-  for (const [source, id] of Object.entries(SOURCES)) {
-    if (!id) {
-      console.warn(
-        `${source.toUpperCase()}_SHEET_ID is not configured.`
-      );
-
-      continue;
+  for (const id of Object.values(SOURCES)) {
+    if (id && !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      throw new Error("Invalid spreadsheet ID.");
     }
-
-    if (!/^[a-zA-Z0-9_-]+$/.test(id)) {
-      throw new Error(
-        `Invalid ${source.toUpperCase()}_SHEET_ID.`
-      );
-    }
-  }
-
-  if (!process.env.OPENAI_API_KEY?.trim()) {
-    console.warn(
-      "OPENAI_API_KEY is not configured."
-    );
   }
 
   if (
@@ -148,7 +112,7 @@ function validateConfiguration() {
     !PASSWORD.trim()
   ) {
     throw new Error(
-      "APP_PASSWORD is required for network and production deployments."
+      "APP_PASSWORD is required for network deployments."
     );
   }
 
@@ -161,284 +125,261 @@ function validateConfiguration() {
     );
   }
 
-  validateLiveTableNames();
   validateAnalysisTables();
   validateDevelopmentTables();
+
+  if (!process.env.OPENAI_API_KEY?.trim()) {
+    console.warn("OpenAI API key is not configured.");
+  }
 }
 
-/* ---------- Authentication ---------- */
+/* ---------- Helpers ---------- */
+
+function fail(status, message) {
+  const error = new Error(message);
+
+  error.status = status;
+
+  throw error;
+}
 
 function authorized(req, password) {
   if (!password) {
     return true;
   }
 
-  const given = Buffer.from(
+  const supplied = Buffer.from(
     String(req.headers["x-app-password"] || "")
   );
 
   const expected = Buffer.from(password);
 
   return (
-    given.length === expected.length &&
-    timingSafeEqual(given, expected)
+    supplied.length === expected.length &&
+    timingSafeEqual(supplied, expected)
   );
 }
 
-function httpError(status, message) {
-  const error = new Error(message);
-
-  error.status = status;
-
-  return error;
-}
-
-function sheetFor(source) {
-  if (!isValidSkillSource(source)) {
-    throw httpError(
-      400,
-      "Unknown assessment source."
-    );
-  }
-
-  const id = SOURCES[source];
-
-  if (!id) {
-    throw httpError(
-      500,
-      `${source.toUpperCase()}_SHEET_ID is not configured.`
-    );
-  }
-
-  return id;
-}
-
-/* ---------- Skill guide ---------- */
-
-async function saveEntry(body) {
-  const observation = prepareObservation(body);
-
-  await appendRow(
-    sheetFor(observation.source),
-    LOG_TAB,
-    LOG_HEADER,
-    createObservationRow(observation)
-  );
-
-  return {
-    ok: true,
-    tab: LOG_TAB,
-    skillId: observation.skillId,
-    skill: observation.skill.name,
-    source: observation.source,
-    notesOnly: observation.notesOnly,
-    summary: observationSummary(observation),
-    statistics: observation.statistics,
-    score: observation.score,
-  };
-}
-
-/* ---------- Historical analysis ---------- */
-
-function checkDate(date) {
-  if (!isValidSessionDate(date)) {
-    throw httpError(
-      400,
-      "Session date is missing or invalid."
-    );
-  }
-}
-
-async function loadAnalyses(source) {
-  const map = new Map();
-
-  const data = await loadTabIfExists(
-    sheetFor(source),
-    ANALYSIS_TAB
-  );
-
-  if (!data) {
-    return map;
-  }
-
-  const index = (name) =>
-    data.columns.findIndex(
-      (column) =>
-        column.name.trim().toLowerCase() ===
-        name.toLowerCase()
-    );
-
-  const dateIndex = index("Session date");
-  const dataIndex = index("Data (JSON)");
-
-  if (dateIndex === -1 || dataIndex === -1) {
-    return map;
-  }
-
-  for (const row of data.rows) {
-    const date = parseHistoricalDate(
-      row[dateIndex]
-    );
-
-    if (
-      !isValidSessionDate(date) ||
-      !row[dataIndex]
-    ) {
-      continue;
-    }
-
-    try {
-      map.set(date, JSON.parse(row[dataIndex]));
-    } catch {
-      // Preserve malformed historical records.
-    }
-  }
-
-  return map;
-}
-
-async function listSessions({ source }) {
-  sheetFor(source);
-
-  const [entries, analyses] = await Promise.all([
-    readHistoricalEntries(source),
-    loadAnalyses(source),
-  ]);
-
-  const groups = groupHistoricalSessions(
-    entries,
-    source
-  );
-
-  return {
-    sessions: groups.map((group) => {
-      const saved = analyses.get(group.date);
-
-      return {
-        date: group.date,
-        entries: group.totalObservations,
-        withNotes: group.withNotes,
-        analyzed: Boolean(saved),
-
-        stale:
-          Boolean(saved) &&
-          saved.entryCount !== group.totalObservations,
-      };
-    }),
-  };
-}
-
-async function getAnalysis({ source, date }) {
-  checkDate(date);
-
-  sheetFor(source);
-
-  const [entries, analyses] = await Promise.all([
-    readHistoricalEntries(source),
-    loadAnalyses(source),
-  ]);
-
-  const selected = entries.filter(
-    (entry) => entry.date === date
-  );
-
-  const saved = analyses.get(date) ?? null;
-
-  return {
-    date,
-    entries: selected,
-    saved,
-
-    stale:
-      Boolean(saved) &&
-      saved.entryCount !== selected.length,
-
-    readOnly: true,
-  };
-}
-
-async function legacyArchive() {
-  const sources = Object.keys(SOURCES)
-    .filter((source) => SOURCES[source]);
-
-  const results = await Promise.all(
-    sources.map(async (source) => {
-      const records = await loadAnalyses(source);
-
-      return [...records.entries()].map(
-        ([date, record]) => ({
-          source,
-          date,
-          record,
-        })
-      );
-    })
-  );
-
-  return {
-    ok: true,
-
-    records: results.flat().sort(
-      (a, b) => b.date.localeCompare(a.date)
-    ),
-  };
-}
-
-/* ---------- Historical sessions ---------- */
+/* ---------- Legacy observations ---------- */
 
 async function historicalSessions() {
   const sources = Object.keys(SOURCES)
     .filter((source) => SOURCES[source]);
 
-  const results = await Promise.all(
+  const groups = await Promise.all(
     sources.map(async (source) => {
-      const entries =
-        await readHistoricalEntries(source);
+      const entries = await readHistoricalEntries(source);
 
-      return groupHistoricalSessions(
-        entries,
-        source
-      ).map((group) => ({
-        sessionId: group.sessionId,
-        date: group.date,
-        source: group.source,
-        status: "historical",
-        readOnly: true,
-        historical: true,
-
-        totalObservations:
-          group.totalObservations,
-
-        withNotes: group.withNotes,
-      }));
+      return groupHistoricalSessions(entries, source)
+        .map((group) => ({
+          sessionId: group.sessionId,
+          date: group.date,
+          source: group.source,
+          status: "historical",
+          historical: true,
+          readOnly: true,
+          totalObservations: group.totalObservations,
+          withNotes: group.withNotes,
+        }));
     })
   );
 
   return {
     ok: true,
 
-    sessions: results.flat().sort(
+    sessions: groups.flat().sort(
       (a, b) => b.date.localeCompare(a.date)
     ),
   };
 }
 
-async function historicalSession({
-  source,
-  date,
-}) {
-  const result = await getAnalysis({
-    source,
-    date,
-  });
+async function historicalSession({ source, date }) {
+  if (!isValidSkillSource(source)) {
+    fail(400, "Invalid assessment source.");
+  }
+
+  if (!isValidSessionDate(date)) {
+    fail(400, "Invalid session date.");
+  }
+
+  const entries = await readHistoricalEntries(source);
 
   return {
     ok: true,
     source,
+    date,
     historical: true,
     readOnly: true,
-    ...result,
+
+    entries: entries.filter(
+      (entry) => entry.date === date
+    ),
   };
+}
+
+/* ---------- Legacy AI archive ---------- */
+
+async function legacyArchive() {
+  const records = [];
+
+  for (const [source, sheetId] of Object.entries(SOURCES)) {
+    if (!sheetId) {
+      continue;
+    }
+
+    const data = await loadTabIfExists(
+      sheetId,
+      ANALYSIS_TAB
+    );
+
+    if (!data) {
+      continue;
+    }
+
+    const column = (name) =>
+      data.columns.findIndex(
+        (item) =>
+          item.name.trim().toLowerCase() ===
+          name.toLowerCase()
+      );
+
+    const dateIndex = column("Session date");
+    const jsonIndex = column("Data (JSON)");
+
+    if (dateIndex < 0 || jsonIndex < 0) {
+      continue;
+    }
+
+    for (const row of data.rows) {
+      const date = parseHistoricalDate(row[dateIndex]);
+
+      if (!isValidSessionDate(date) || !row[jsonIndex]) {
+        continue;
+      }
+
+      try {
+        records.push({
+          source,
+          date,
+          record: JSON.parse(row[jsonIndex]),
+        });
+      } catch {
+        // Preserve unreadable historical records.
+      }
+    }
+  }
+
+  return {
+    ok: true,
+
+    records: records.sort(
+      (a, b) => b.date.localeCompare(a.date)
+    ),
+  };
+}
+
+/* ---------- Main navigation ---------- */
+
+const NAVIGATION = [
+  ["/overview", "🏠 Dashboard"],
+  ["/sessions", "⚽ Sessions"],
+  ["/guide", "📖 Skill Guide"],
+  ["/analysis", "🧠 AI Analysis"],
+];
+
+function navigation(pathname) {
+  const current = pathname === "/dashboard"
+    ? "/overview"
+    : pathname;
+
+  return `
+    <header class="main-header">
+
+      <h1>⚽ Learning4Kids</h1>
+
+      <nav class="main-navigation" aria-label="Main navigation">
+
+        ${NAVIGATION.map(([href, label]) => `
+          <a
+            href="${href}"
+            class="nav-link"
+            ${current === href ? 'aria-current="page"' : ""}
+          >
+            ${label}
+          </a>
+        `).join("")}
+
+      </nav>
+
+    </header>
+  `;
+}
+
+function preparePage(content, pathname) {
+  let html = content.toString("utf8");
+
+  html = html.replace(
+    /<header\b[^>]*>[\s\S]*?<\/header>/i,
+    navigation(pathname)
+  );
+
+  html = html.replace(
+    /<\/head>/i,
+    `
+      <link rel="stylesheet" href="/navigation.css">
+    </head>
+    `
+  );
+
+  if (!html.includes('rel="manifest"')) {
+    html = html.replace(
+      /<\/head>/i,
+      `
+        <link rel="manifest" href="/manifest.webmanifest">
+        <link rel="apple-touch-icon" href="/icon-192.png">
+      </head>
+      `
+    );
+  }
+
+  if (pathname === "/overview") {
+    html = html.replace(
+      /<a href="\/live">[\s\S]*?<\/a>/i,
+      ""
+    );
+
+    html = html.replace(
+      /<a href="\/sessions">/,
+      '<a href="/sessions?new=1">'
+    );
+
+    html = html.replace(
+      /(<button data-page="overview"[^>]*>[\s\S]*?<\/button>)/i,
+      `$1
+       <a class="statistics-tab" href="/dashboard">
+         Statistics
+       </a>`
+    );
+
+    html = html.replace(
+      "Saved live actions are counted once.",
+      "Each saved observation is counted once."
+    );
+  }
+
+  if (pathname === "/analysis") {
+    html = html.replace(
+      "Finished sessions include saved live actions.",
+      "Finished sessions include saved observations."
+    );
+
+    html = html.replace(
+      "Include historical skill logs",
+      "Include legacy observations"
+    );
+  }
+
+  return html;
 }
 
 /* ---------- Static files ---------- */
@@ -450,101 +391,47 @@ const JSON_TYPE = "application/json; charset=utf-8";
 const TEXT = "text/plain; charset=utf-8";
 
 const STATIC = new Map([
-  ["/", ["public/index.html", HTML]],
-
   ["/overview", ["public/overview.html", HTML]],
-  ["/overview.js", ["public/overview.js", JS]],
-  ["/overview.css", ["public/overview.css", CSS]],
-
   ["/dashboard", ["public/index.html", HTML]],
-  ["/app.js", ["public/app.js", JS]],
+  ["/sessions", ["public/sessions.html", HTML]],
+  ["/guide", ["public/guide.html", HTML]],
+  ["/analysis", ["public/analysis.html", HTML]],
+
   ["/style.css", ["public/style.css", CSS]],
+  ["/navigation.css", ["public/navigation.css", CSS]],
+
+  ["/overview.css", ["public/overview.css", CSS]],
+  ["/overview.js", ["public/overview.js", JS]],
+
   ["/dashboard.css", ["public/dashboard.css", CSS]],
+  ["/app.js", ["public/app.js", JS]],
+
+  ["/sessions.css", ["public/sessions.css", CSS]],
+  ["/sessions.js", ["public/sessions.js", JS]],
+  ["/session-api.js", ["public/session-api.js", JS]],
+  ["/draft-recovery.js", ["public/draft-recovery.js", JS]],
+
+  ["/guide.css", ["public/guide.css", CSS]],
+  ["/guide.js", ["public/guide.js", JS]],
+
+  ["/analysis.css", ["public/analysis.css", CSS]],
+  ["/analysis.js", ["public/analysis.js", JS]],
+
   ["/api.js", ["public/api.js", JS]],
 
-  ["/forms", ["public/forms.html", HTML]],
-  ["/forms.js", ["public/forms.js", JS]],
+  ["/shared/scoring.js", ["shared/scoring.js", JS]],
+  ["/shared/skills.js", ["shared/skills.js", JS]],
+  ["/shared/skills-weekly.js", ["shared/skills-weekly.js", JS]],
+  ["/shared/skills-monthly.js", ["shared/skills-monthly.js", JS]],
+  ["/shared/session.js", ["shared/session.js", JS]],
+  ["/shared/observation.js", ["shared/observation.js", JS]],
+  ["/shared/dashboard.js", ["shared/dashboard.js", JS]],
+  ["/shared/development.js", ["shared/development.js", JS]],
 
-  ["/guide", ["public/guide.html", HTML]],
-  ["/guide.js", ["public/guide.js", JS]],
-  ["/guide.css", ["public/guide.css", CSS]],
-
-  ["/analysis", ["public/analysis.html", HTML]],
-  ["/analysis.js", ["public/analysis.js", JS]],
-  ["/analysis.css", ["public/analysis.css", CSS]],
-
-  ["/sessions", ["public/sessions.html", HTML]],
-  ["/sessions.js", ["public/sessions.js", JS]],
-  ["/sessions.css", ["public/sessions.css", CSS]],
-  ["/session-api.js", ["public/session-api.js", JS]],
-
-  [
-    "/delete-session.js",
-    ["public/delete-session.js", JS],
-  ],
-
-  ["/live", ["public/live.html", HTML]],
-  ["/live.js", ["public/live.js", JS]],
-  ["/live.css", ["public/live.css", CSS]],
-  ["/live-api.js", ["public/live-api.js", JS]],
-
-  [
-    "/live-navigation.js",
-    ["public/live-navigation.js", JS],
-  ],
-
-  [
-    "/shared/scoring.js",
-    ["shared/scoring.js", JS],
-  ],
-
-  [
-    "/shared/dashboard.js",
-    ["shared/dashboard.js", JS],
-  ],
-
-  [
-    "/shared/development.js",
-    ["shared/development.js", JS],
-  ],
-
-  [
-    "/shared/skills.js",
-    ["shared/skills.js", JS],
-  ],
-
-  [
-    "/shared/skills-weekly.js",
-    ["shared/skills-weekly.js", JS],
-  ],
-
-  [
-    "/shared/skills-monthly.js",
-    ["shared/skills-monthly.js", JS],
-  ],
-
-  [
-    "/shared/observation.js",
-    ["shared/observation.js", JS],
-  ],
-
-  [
-    "/shared/session.js",
-    ["shared/session.js", JS],
-  ],
-
-  [
-    "/shared/live.js",
-    ["shared/live.js", JS],
-  ],
-
-  [
-    "/manifest.webmanifest",
-    [
-      "public/manifest.webmanifest",
-      "application/manifest+json; charset=utf-8",
-    ],
-  ],
+  ["/manifest.webmanifest", [
+    "public/manifest.webmanifest",
+    "application/manifest+json; charset=utf-8",
+  ]],
 
   ["/sw.js", ["public/sw.js", JS]],
 
@@ -552,201 +439,56 @@ const STATIC = new Map([
   ["/icon-512.png", ["public/icon-512.png", "image/png"]],
 ]);
 
-const NAVIGATION_PAGES = new Set([
-  "/",
-  "/dashboard",
-  "/forms",
-  "/guide",
-  "/analysis",
-  "/sessions",
-]);
+/* ---------- API ---------- */
 
-function addNavigation(content, pathname) {
-  let html = content.toString("utf8");
+function createRoutes(options) {
+  const sessions =
+    options.sessionService ?? queuedSessionService;
 
-  const scripts = [];
-
-  /*
-   * Preserve existing dashboard bookmarks.
-   *
-   * /          -> Overview
-   * /#weekly   -> Weekly dashboard
-   * /#monthly  -> Monthly dashboard
-   */
-
-  if (pathname === "/") {
-    html = html.replace(
-      /<head>/i,
-
-      `<head>
-        <script>
-          if (
-            location.hash === "#weekly" ||
-            location.hash === "#monthly"
-          ) {
-            location.replace("/dashboard" + location.hash);
-          } else {
-            location.replace("/overview");
-          }
-        </script>`
-    );
-  }
-
-  if (
-    NAVIGATION_PAGES.has(pathname) &&
-    !html.includes('src="/live-navigation.js"')
-  ) {
-    scripts.push(
-      '<script type="module" src="/live-navigation.js"></script>'
-    );
-  }
-
-  if (
-    ["/sessions", "/live"].includes(pathname) &&
-    !html.includes('src="/delete-session.js"')
-  ) {
-    scripts.push(
-      '<script type="module" src="/delete-session.js"></script>'
-    );
-  }
-
-  if (pathname !== "/overview") {
-    html = html.replace(
-      /href="\/"/g,
-      'href="/dashboard"'
-    );
-
-    html = html.replace(
-      /<div class="row">/i,
-
-      `<div class="row">
-        <a class="nav-link" href="/overview">
-          🏠 Overview
-        </a>`
-    );
-
-    if (pathname === "/forms") {
-      html = html.replace(
-        /<div class="row">/i,
-
-        `<div class="row">
-          <a class="nav-link" href="/dashboard">
-            Dashboard
-          </a>`
-      );
-    }
-
-    html = html.replace(
-      /<\/head>/i,
-
-      `<link rel="manifest" href="/manifest.webmanifest">
-       <link rel="apple-touch-icon" href="/icon-192.png">
-       </head>`
-    );
-  }
-
-  return html.replace(
-    /<\/body>/i,
-
-    `${scripts.join("\n")}\n</body>`
-  );
-}
-
-/* ---------- API routes ---------- */
-
-function createRoutes(
-  sessions,
-  live,
-  dashboard,
-  removeSession,
-  development,
-  developmentSave
-) {
   const routes = new Map([
-    ["/api/dashboard", (body) => dashboard(body)],
+    [
+      "/api/dashboard",
+      options.dashboardService ?? loadDashboard,
+    ],
 
     [
       "/api/development",
-      (body) => development(body),
+      options.developmentService ?? loadDevelopment,
     ],
 
     [
       "/api/development/save",
-      (body) => developmentSave(body),
+      options.developmentSaveService ?? saveDevelopment,
     ],
 
     [
       "/api/session/delete",
-      (body) => removeSession(body),
+      options.deleteSessionService ?? deleteActiveSession,
     ],
 
-    [
-      "/api/data",
+    ["/api/session/historical", historicalSessions],
 
-      ({ source }) =>
-        loadFirstTab(
-          sheetFor(source),
+    ["/api/session/historical/get", historicalSession],
 
-          [
-            LOG_TAB,
-            ANALYSIS_TAB,
-            SESSION_TAB,
-            SESSION_OBSERVATION_TAB,
-            SESSION_ANALYSIS_TAB,
-            LIVE_EVENT_TAB,
-            AI_ANALYSIS_TAB,
-            DEVELOPMENT_TAB,
-          ]
-        ),
-    ],
+    ["/api/session/analysis", getSessionAnalysis],
+
+    ["/api/session/analyze", generateSessionAnalysis],
+
+    ["/api/ai/overview", analysisOverview],
+
+    ["/api/ai/preview", previewAnalysis],
+
+    ["/api/ai/generate", generateAnalysis],
+
+    ["/api/ai/legacy", legacyArchive],
 
     [
       "/api/save",
-
-      (body) =>
-        sessionOperationQueue(
-          () => saveEntry(body)
-        ),
+      () => fail(
+        410,
+        "The skill log is read-only. Use Sessions."
+      ),
     ],
-
-    ["/api/sessions", listSessions],
-    ["/api/analysis", getAnalysis],
-
-    [
-      "/api/analyze",
-
-      () => {
-        throw httpError(
-          410,
-          "Legacy analysis is read-only. Use OpenAI analysis."
-        );
-      },
-    ],
-
-    [
-      "/api/session/historical",
-      historicalSessions,
-    ],
-
-    [
-      "/api/session/historical/get",
-      historicalSession,
-    ],
-
-    [
-      "/api/session/analysis",
-      getSessionAnalysis,
-    ],
-
-    [
-      "/api/session/analyze",
-      generateSessionAnalysis,
-    ],
-
-    ["/api/ai/overview", analysisOverview],
-    ["/api/ai/preview", previewAnalysis],
-    ["/api/ai/generate", generateAnalysis],
-    ["/api/ai/legacy", legacyArchive],
   ]);
 
   for (const operation of [
@@ -760,21 +502,7 @@ function createRoutes(
   ]) {
     routes.set(
       `/api/session/${operation}`,
-
       (body) => sessions[operation](body)
-    );
-  }
-
-  for (const operation of [
-    "open",
-    "check",
-    "timeline",
-    "finish",
-  ]) {
-    routes.set(
-      `/api/live/${operation}`,
-
-      (body) => live[operation](body)
     );
   }
 
@@ -783,16 +511,13 @@ function createRoutes(
 
 /* ---------- Request body ---------- */
 
-async function readBody(req, maximumBytes) {
-  const declaredLength = Number(
+async function readBody(req) {
+  const length = Number(
     req.headers["content-length"]
   );
 
-  if (
-    Number.isFinite(declaredLength) &&
-    declaredLength > maximumBytes
-  ) {
-    throw httpError(413, "Request too large.");
+  if (length > MAX_BODY_BYTES) {
+    fail(413, "Request too large.");
   }
 
   const chunks = [];
@@ -802,22 +527,21 @@ async function readBody(req, maximumBytes) {
   for await (const chunk of req) {
     size += chunk.length;
 
-    if (size > maximumBytes) {
-      throw httpError(413, "Request too large.");
+    if (size > MAX_BODY_BYTES) {
+      fail(413, "Request too large.");
     }
 
     chunks.push(chunk);
   }
 
-  const text = Buffer.concat(chunks)
-    .toString("utf8");
+  const text = Buffer.concat(chunks).toString("utf8");
 
   let body;
 
   try {
     body = JSON.parse(text || "{}");
   } catch {
-    throw httpError(400, "Invalid JSON request.");
+    fail(400, "Invalid JSON request.");
   }
 
   if (
@@ -825,7 +549,7 @@ async function readBody(req, maximumBytes) {
     typeof body !== "object" ||
     Array.isArray(body)
   ) {
-    throw httpError(400, "Invalid request body.");
+    fail(400, "Invalid request body.");
   }
 
   return body;
@@ -833,232 +557,173 @@ async function readBody(req, maximumBytes) {
 
 /* ---------- Responses ---------- */
 
-function send(
-  res,
-  status,
-  body,
-  contentType,
-  headOnly = false
-) {
+function send(res, status, body, type, head = false) {
   res.writeHead(status, {
-    "Content-Type": contentType,
-
+    "Content-Type": type,
     "Cache-Control": "no-store",
-
     "X-Content-Type-Options": "nosniff",
-
     "Referrer-Policy": "same-origin",
-
     "X-Frame-Options": "DENY",
-
-    "Cross-Origin-Resource-Policy":
-      "same-origin",
-
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Permissions-Policy":
       "camera=(), microphone=(), geolocation=()",
   });
 
-  res.end(headOnly ? undefined : body);
+  res.end(head ? undefined : body);
 }
 
-function sendJSON(
-  res,
-  status,
-  data,
-  headOnly = false
-) {
+function json(res, status, value, head = false) {
   send(
     res,
     status,
-    JSON.stringify(data),
+    JSON.stringify(value),
     JSON_TYPE,
-    headOnly
+    head
   );
+}
+
+function redirect(res, location) {
+  res.setHeader("Location", location);
+
+  send(res, 302, "", TEXT);
 }
 
 /* ---------- Server ---------- */
 
 export function createAppServer(options = {}) {
-  const password =
-    options.password ?? PASSWORD;
+  const password = options.password ?? PASSWORD;
 
-  const routes = createRoutes(
-    options.sessionService ?? queuedSessionService,
-    options.liveService ?? liveService,
-    options.dashboardService ?? loadDashboard,
-    options.deleteSessionService ?? deleteActiveSession,
-    options.developmentService ?? loadDevelopment,
-    options.developmentSaveService ?? saveDevelopment
-  );
+  const routes = createRoutes(options);
 
-  const logErrors =
-    options.logErrors !== false;
+  const server = http.createServer(async (req, res) => {
+    let pathname = "";
 
-  const server = http.createServer(
-    async (req, res) => {
-      let pathname = "";
+    try {
+      const url = new URL(
+        req.url,
+        "http://localhost"
+      );
 
-      try {
-        const url = new URL(
-          req.url,
-          "http://localhost"
-        );
+      pathname = url.pathname;
 
-        pathname = url.pathname;
+      const head = req.method === "HEAD";
 
-        const readOnly =
-          req.method === "GET" ||
-          req.method === "HEAD";
+      const readOnly =
+        req.method === "GET" || head;
 
-        if (
-          readOnly &&
-          pathname === "/healthz"
-        ) {
-          return sendJSON(
-            res,
-            200,
+      if (readOnly && pathname === "/healthz") {
+        return json(res, 200, {
+          ok: true,
+          service: "learning4kids",
+          version: VERSION,
+        }, head);
+      }
 
-            {
-              ok: true,
-              service: "learning4kids",
-              version: VERSION,
-            },
+      if (readOnly && pathname === "/") {
+        return redirect(res, "/overview");
+      }
 
-            req.method === "HEAD"
-          );
-        }
+      if (readOnly && pathname === "/forms") {
+        return redirect(res, "/dashboard");
+      }
 
-        if (routes.has(pathname)) {
-          if (req.method !== "POST") {
-            res.setHeader("Allow", "POST");
+      if (readOnly && pathname === "/live") {
+        const id =
+          url.searchParams.get("sessionId") ||
+          url.searchParams.get("timeline");
 
-            return sendJSON(
-              res,
-              405,
-              { error: "POST required." }
-            );
-          }
-
-          if (!authorized(req, password)) {
-            return sendJSON(
-              res,
-              401,
-              { error: "Wrong password." }
-            );
-          }
-
-          const type =
-            req.headers["content-type"] || "";
-
-          if (
-            type.split(";")[0].trim().toLowerCase() !==
-            "application/json"
-          ) {
-            throw httpError(
-              415,
-              "Expected application/json."
-            );
-          }
-
-          if (
-            req.headers["sec-fetch-site"] ===
-            "cross-site"
-          ) {
-            throw httpError(
-              403,
-              "Cross-site API requests are not allowed."
-            );
-          }
-
-          const maximumBytes =
-            pathname.startsWith("/api/live/")
-              ? MAX_LIVE_BODY_BYTES
-              : MAX_BODY_BYTES;
-
-          const body = await readBody(
-            req,
-            maximumBytes
-          );
-
-          const handler = routes.get(pathname);
-
-          const result = await handler(body);
-
-          return sendJSON(res, 200, result);
-        }
-
-        if (readOnly && STATIC.has(pathname)) {
-          const [filename, contentType] =
-            STATIC.get(pathname);
-
-          let content = await readFile(
-            new URL(filename, import.meta.url)
-          );
-
-          if (contentType === HTML) {
-            content = addNavigation(
-              content,
-              pathname
-            );
-          }
-
-          return send(
-            res,
-            200,
-            content,
-            contentType,
-            req.method === "HEAD"
-          );
-        }
-
-        if (pathname.startsWith("/api/")) {
-          return sendJSON(
-            res,
-            404,
-            { error: "API endpoint not found." }
-          );
-        }
-
-        return send(
+        return redirect(
           res,
-          404,
-          "Not found",
-          TEXT,
-          req.method === "HEAD"
-        );
-      } catch (error) {
-        const status =
-          Number.isInteger(error.status) &&
-          error.status >= 400 &&
-          error.status <= 599
-            ? error.status
-            : 500;
-
-        if (logErrors) {
-          console.error(
-            `${pathname} error (${status}):`,
-            error.message
-          );
-        }
-
-        if (res.headersSent || res.destroyed) {
-          return;
-        }
-
-        const publicMessage =
-          status >= 500 &&
-          process.env.NODE_ENV === "production"
-            ? "The server could not complete the request. Check the server logs."
-            : error.message || "Server error.";
-
-        return sendJSON(
-          res,
-          status,
-          { error: publicMessage }
+          id
+            ? `/sessions?sessionId=${encodeURIComponent(id)}`
+            : "/sessions"
         );
       }
+
+      if (routes.has(pathname)) {
+        if (req.method !== "POST") {
+          res.setHeader("Allow", "POST");
+
+          return json(res, 405, {
+            error: "POST required.",
+          });
+        }
+
+        if (!authorized(req, password)) {
+          return json(res, 401, {
+            error: "Wrong password.",
+          });
+        }
+
+        const type =
+          req.headers["content-type"] || "";
+
+        if (
+          type.split(";")[0].trim().toLowerCase() !==
+          "application/json"
+        ) {
+          fail(415, "Expected application/json.");
+        }
+
+        if (
+          req.headers["sec-fetch-site"] === "cross-site"
+        ) {
+          fail(403, "Cross-site requests are not allowed.");
+        }
+
+        const body = await readBody(req);
+
+        const result = await routes.get(pathname)(body);
+
+        return json(res, 200, result);
+      }
+
+      if (readOnly && STATIC.has(pathname)) {
+        const [filename, type] = STATIC.get(pathname);
+
+        let content = await readFile(
+          new URL(filename, import.meta.url)
+        );
+
+        if (type === HTML) {
+          content = preparePage(content, pathname);
+        }
+
+        return send(res, 200, content, type, head);
+      }
+
+      if (pathname.startsWith("/api/")) {
+        return json(res, 404, {
+          error: "API endpoint not found.",
+        });
+      }
+
+      send(res, 404, "Not found", TEXT, head);
+    } catch (error) {
+      const status =
+        Number.isInteger(error.status) &&
+        error.status >= 400 &&
+        error.status <= 599
+          ? error.status
+          : 500;
+
+      if (options.logErrors !== false) {
+        console.error(pathname, error.message);
+      }
+
+      if (res.headersSent || res.destroyed) {
+        return;
+      }
+
+      json(res, status, {
+        error:
+          status >= 500 &&
+          process.env.NODE_ENV === "production"
+            ? "The server could not complete the request."
+            : error.message || "Server error.",
+      });
     }
-  );
+  });
 
   server.requestTimeout = 180000;
   server.headersTimeout = 30000;
@@ -1076,76 +741,45 @@ function start() {
 
   server.listen(PORT, HOST, () => {
     console.log("");
-    console.log("Learning4Kids Football Development");
-    console.log("----------------------------------");
+    console.log("Learning4Kids · Football development");
+    console.log("-----------------------------------");
 
-    for (const [name, path] of [
-      ["Overview", "/overview"],
-      ["Dashboard", "/dashboard"],
-      ["Google Forms", "/forms"],
-      ["Sessions", "/sessions"],
-      ["Live", "/live"],
-      ["Guide", "/guide"],
-      ["OpenAI", "/analysis"],
-      ["Health", "/healthz"],
-    ]) {
-      console.log(
-        `${name}: http://${HOST}:${PORT}${path}`
-      );
+    for (const [path, label] of NAVIGATION) {
+      console.log(`${label}: http://${HOST}:${PORT}${path}`);
     }
 
     console.log("");
   });
 
   server.on("error", (error) => {
-    console.error("HTTP server error:", error.message);
+    console.error(error.message);
 
     process.exitCode = 1;
   });
 
-  let shuttingDown = false;
-
-  function shutdown(signal) {
-    if (shuttingDown) {
-      return;
-    }
-
-    shuttingDown = true;
-
-    console.log(`${signal} received. Closing server…`);
-
+  function shutdown() {
     const timeout = setTimeout(() => {
       server.closeAllConnections();
-
       process.exit(1);
     }, 30000);
 
     timeout.unref();
 
-    server.close((error) => {
+    server.close(() => {
       clearTimeout(timeout);
-
-      if (error) {
-        console.error(error.message);
-
-        process.exitCode = 1;
-      }
     });
 
     server.closeIdleConnections();
   }
 
-  process.once("SIGTERM", () => shutdown("SIGTERM"));
-  process.once("SIGINT", () => shutdown("SIGINT"));
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
 }
 
-const isMain = Boolean(
+if (
   process.argv[1] &&
-  import.meta.url ===
-    pathToFileURL(process.argv[1]).href
-);
-
-if (isMain) {
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
   try {
     start();
   } catch (error) {

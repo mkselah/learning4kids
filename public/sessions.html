@@ -5,75 +5,35 @@
 
   <meta
     name="viewport"
-    content="width=device-width, initial-scale=1.0"
+    content="width=device-width, initial-scale=1"
   >
 
-  <meta
-    name="theme-color"
-    content="#2d6cdf"
-  >
+  <meta name="theme-color" content="#12346b">
 
-  <title>Football sessions</title>
+  <title>Sessions · Learning4Kids</title>
 
-  <link
-    rel="stylesheet"
-    href="/style.css"
-  >
-
-  <link
-    rel="stylesheet"
-    href="/sessions.css"
-  >
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/sessions.css">
 </head>
 
 <body>
 
-  <header>
+  <header></header>
 
-    <h1>⚽ Sessions</h1>
-
-    <div class="row">
-
-      <a class="nav-link" href="/">
-        Dashboard
-      </a>
-
-      <a class="nav-link" href="/guide">
-        📖 Guide
-      </a>
-
-      <a class="nav-link" href="/analysis">
-        🧠 Legacy analysis
-      </a>
-
-    </div>
-
-  </header>
-
-  <nav class="session-nav">
+  <nav class="session-nav" aria-label="Session navigation">
 
     <div class="nav-inner">
 
-      <button
-        id="newBtn"
-        type="button"
-        class="primary"
-      >
+      <button id="newBtn" class="primary">
         ＋ New session
       </button>
 
-      <button
-        id="historyBtn"
-        type="button"
-      >
-        📋 History
+      <button id="activeBtn">
+        Active sessions
       </button>
 
-      <button
-        id="legacyBtn"
-        type="button"
-      >
-        🕘 Historical
+      <button id="historyBtn">
+        📋 History
       </button>
 
     </div>
@@ -86,7 +46,6 @@
       id="message"
       class="message"
       role="status"
-      aria-live="polite"
       hidden
     ></div>
 
@@ -97,34 +56,23 @@
       hidden
     ></div>
 
-    <div
-      id="loading"
-      class="card loading"
-      hidden
-    >
-      Loading…
-    </div>
-
-    <!-- Session history -->
+    <!-- History -->
 
     <section id="historyView">
 
       <div class="section-heading">
 
-        <h2 id="historyTitle">
-          Session history
-        </h2>
+        <h2 id="historyTitle">History</h2>
 
-        <button
-          id="refreshBtn"
-          type="button"
-        >
+        <button id="refreshBtn">
           ↻ Refresh
         </button>
 
       </div>
 
-      <div class="card history-filters">
+      <div id="recoveryNotice"></div>
+
+      <section class="card history-filters">
 
         <input
           id="historySearch"
@@ -135,154 +83,83 @@
 
         <select
           id="historyFilter"
-          aria-label="Session status"
+          aria-label="Filter history"
         >
-          <option value="all">
-            All sessions
-          </option>
-
-          <option value="active">
-            Active
-          </option>
-
-          <option value="finished">
-            Finished
-          </option>
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="finished">Finished</option>
+          <option value="historical">Legacy observations</option>
         </select>
 
-      </div>
+      </section>
 
       <div id="historyList"></div>
 
     </section>
 
-    <!-- Current session -->
+    <!-- Editor -->
 
     <section id="editorView" hidden>
 
-      <div class="card session-heading">
+      <section class="card session-heading">
 
         <div>
 
-          <div
-            id="sessionBadge"
-            class="badge"
-          ></div>
+          <span id="sessionBadge" class="badge"></span>
 
           <h2 id="sessionTitle"></h2>
 
-          <div
-            id="sessionSubtitle"
-            class="subtle"
-          ></div>
+          <div id="sessionSubtitle" class="subtle"></div>
 
         </div>
 
-        <div
-          id="draftStatus"
-          class="draft-status"
-        ></div>
+        <div id="draftStatus" class="draft-status"></div>
 
-      </div>
+      </section>
 
-      <div
-        id="pendingPanel"
-        class="card pending"
-        hidden
-      >
+      <section id="recoveryPanel" class="card pending" hidden>
 
-        <h3>Save confirmation pending</h3>
+        <h3>Draft recovery</h3>
 
-        <p>
-          Your request may already have reached Google Sheets.
-          Retry the same request to avoid creating duplicates.
-        </p>
+        <p id="recoveryText"></p>
 
         <div class="row">
 
-          <button
-            id="retryBtn"
-            class="primary"
-            type="button"
-          >
-            Retry original request
+          <button id="retryBtn" class="primary">
+            Retry original save
           </button>
 
-          <button
-            id="checkServerBtn"
-            type="button"
-          >
-            Check server
+          <button id="downloadBtn">
+            Download draft
+          </button>
+
+          <button id="reloadBtn">
+            Reload saved session
           </button>
 
         </div>
 
-      </div>
+      </section>
 
-      <div
-        id="conflictPanel"
-        class="card pending"
-        hidden
+      <nav
+        id="editorTabs"
+        class="session-tabs"
+        style="grid-template-columns: repeat(3, minmax(0, 1fr))"
       >
 
-        <h3>Draft conflict</h3>
-
-        <p>
-          A newer version exists in Google Sheets.
-          Download your local draft before discarding it.
-        </p>
-
-        <div class="row">
-
-          <button
-            id="downloadBtn"
-            type="button"
-          >
-            Download local draft
-          </button>
-
-          <button
-            id="reloadBtn"
-            type="button"
-          >
-            Discard draft and reload
-          </button>
-
-        </div>
-
-      </div>
-
-      <div class="session-tabs">
-
-        <button
-          type="button"
-          data-tab="information"
-        >
+        <button data-tab="information">
           Information
         </button>
 
-        <button
-          type="button"
-          data-tab="skills"
-        >
+        <button data-tab="skills">
           Skills
         </button>
 
-        <button
-          type="button"
-          data-tab="review"
-        >
+        <button data-tab="review">
           Review
         </button>
 
-        <button
-          type="button"
-          data-tab="analysis"
-        >
-          AI analysis
-        </button>
-
-      </div>
+      </nav>
 
       <!-- Information -->
 
@@ -294,69 +171,40 @@
 
             <section class="card">
 
-              <h3>📅 Session information</h3>
+              <h3>⚽ Football event</h3>
 
               <div class="form-grid">
 
                 <label>
-
-                  Session date *
-
-                  <input
-                    name="date"
-                    type="date"
-                    required
-                  >
-
+                  Date *
+                  <input name="date" type="date" required>
                 </label>
 
                 <label>
-
-                  Session type *
-
-                  <select
-                    name="type"
-                    required
-                  ></select>
-
+                  Type *
+                  <select name="type" required></select>
                 </label>
 
                 <label class="full">
-
-                  Session title
-
+                  Title
                   <input
                     name="title"
-                    type="text"
                     maxlength="150"
                     placeholder="Sunday match"
                   >
-
                 </label>
 
                 <label>
-
                   Opponent
-
-                  <input
-                    name="opponent"
-                    maxlength="150"
-                  >
-
+                  <input name="opponent" maxlength="150">
                 </label>
 
                 <label>
-
                   Opponent level
-
-                  <select
-                    name="opponentLevel"
-                  ></select>
-
+                  <select name="opponentLevel"></select>
                 </label>
 
                 <label>
-
                   Playing position
 
                   <input
@@ -366,11 +214,9 @@
                   >
 
                   <datalist id="positions"></datalist>
-
                 </label>
 
                 <label>
-
                   Duration (minutes)
 
                   <input
@@ -380,18 +226,11 @@
                     max="1440"
                     step="1"
                   >
-
                 </label>
 
                 <label class="full">
-
                   Location
-
-                  <input
-                    name="location"
-                    maxlength="150"
-                  >
-
+                  <input name="location" maxlength="150">
                 </label>
 
               </div>
@@ -400,54 +239,42 @@
 
             <section class="card">
 
-              <h3>🎯 Training and session notes</h3>
+              <h3>🎯 Focus and observations</h3>
 
               <label>
-
                 Training focus
 
                 <textarea
                   name="trainingFocus"
-                  maxlength="2000"
                   rows="3"
-                  placeholder="Scanning before receiving…"
+                  maxlength="2000"
+                  placeholder="Scanning, first touch, passing…"
                 ></textarea>
-
               </label>
 
               <label>
-
-                General session notes
+                General observations
 
                 <textarea
                   name="sessionNotes"
-                  maxlength="10000"
                   rows="5"
-                  placeholder="Overall observations, important moments…"
+                  maxlength="10000"
+                  placeholder="What went well? What needs improvement?"
                 ></textarea>
-
               </label>
 
             </section>
 
             <details class="card">
 
-              <summary>
-                🎥 Video analysis
-              </summary>
+              <summary>🎥 Video information</summary>
 
               <label>
-
-                Video analysis
-
-                <select
-                  name="videoAnalysis"
-                ></select>
-
+                Video
+                <select name="videoAnalysis"></select>
               </label>
 
               <label>
-
                 Video URL
 
                 <input
@@ -456,55 +283,39 @@
                   maxlength="2000"
                   placeholder="https://..."
                 >
-
               </label>
 
               <label>
-
                 Video notes
 
                 <textarea
                   name="videoNotes"
-                  maxlength="3000"
                   rows="4"
+                  maxlength="3000"
                 ></textarea>
-
               </label>
 
             </details>
 
             <details class="card">
 
-              <summary>
-                ⭐ Player self-evaluation
-              </summary>
+              <summary>⭐ Player self-evaluation</summary>
 
               <div class="form-grid">
 
                 <label>
-
                   How did I play?
-
-                  <select
-                    name="playerRating"
-                  ></select>
-
+                  <select name="playerRating"></select>
                 </label>
 
                 <label>
-
                   How much fun did I have?
-
-                  <select
-                    name="playerEnjoyment"
-                  ></select>
-
+                  <select name="playerEnjoyment"></select>
                 </label>
 
               </div>
 
               <label>
-
                 What did I do well?
 
                 <textarea
@@ -512,11 +323,9 @@
                   maxlength="2000"
                   rows="3"
                 ></textarea>
-
               </label>
 
               <label>
-
                 What would I like to improve?
 
                 <textarea
@@ -524,19 +333,16 @@
                   maxlength="2000"
                   rows="3"
                 ></textarea>
-
               </label>
 
               <label>
-
                 My reflection
 
                 <textarea
                   name="playerReflection"
                   maxlength="3000"
-                  rows="4"
+                  rows="3"
                 ></textarea>
-
               </label>
 
             </details>
@@ -544,47 +350,31 @@
           </fieldset>
 
           <button
-            id="startBtn"
-            type="submit"
+            id="createBtn"
             class="primary wide-btn"
+            type="submit"
           >
-            ▶ Start session
+            ＋ Create session
           </button>
 
         </form>
 
       </section>
 
-      <!-- Skill selection and observation -->
+      <!-- Skills -->
 
       <section id="skillsTab" hidden>
 
-        <section
-          id="skillSelector"
-          class="card"
-        >
+        <section id="skillSelector" class="card">
 
-          <h3>＋ Select skills</h3>
+          <h3>＋ Add skills</h3>
 
           <div class="skill-filters">
 
-            <select
-              id="skillSource"
-              aria-label="Assessment source"
-            >
-
-              <option value="all">
-                Weekly and monthly
-              </option>
-
-              <option value="weekly">
-                Weekly
-              </option>
-
-              <option value="monthly">
-                Monthly
-              </option>
-
+            <select id="skillSource" aria-label="Skill source">
+              <option value="all">Weekly and monthly</option>
+              <option value="weekly">Weekly</option>
+              <option value="monthly">Monthly</option>
             </select>
 
             <input
@@ -603,31 +393,21 @@
               aria-label="Available skills"
             ></select>
 
-            <button
-              id="addSkillBtn"
-              type="button"
-              class="primary"
-            >
+            <button id="addSkillBtn" class="primary">
               Add
             </button>
 
           </div>
 
-          <button
-            id="addFavouritesBtn"
-            type="button"
-          >
-            ★ Add favourite skills
+          <button id="favouritesBtn">
+            ★ Add favourites
           </button>
+
+          <div id="draftImports"></div>
 
         </section>
 
-        <div
-          id="selectedSkills"
-          class="selected-skills"
-        ></div>
-
-        <div id="skillEditor"></div>
+        <div id="skillCards"></div>
 
       </section>
 
@@ -637,86 +417,34 @@
 
         <div id="reviewContent"></div>
 
-      </section>
-
-      <!-- Analysis -->
-
-      <section id="analysisTab" hidden>
-
-        <section class="card">
-
-          <h3>🧠 Session analysis</h3>
-
-          <p class="subtle">
-            Analysis uses this saved session only.
-            Relevant observation notes, scores, session
-            context and player reflections are sent to
-            the configured AI provider.
-          </p>
-
-          <div class="row">
-
-            <button
-              id="analyzeBtn"
-              type="button"
-              class="primary"
-            >
-              Generate analysis
-            </button>
-
-            <button
-              id="analysisRefreshBtn"
-              type="button"
-            >
-              Refresh
-            </button>
-
-          </div>
-
-          <div id="analysisStatus"></div>
-
-        </section>
-
-        <div id="analysisContent"></div>
-
-      </section>
-
-      <!-- Sticky save controls -->
-
-      <div
-        id="sessionActions"
-        class="session-actions"
-        hidden
-      >
-
-        <button
-          id="reviewBtn"
-          type="button"
+        <a
+          id="analysisLink"
+          class="analysis-link"
+          href="/analysis"
+          hidden
         >
+          🧠 Open AI Analysis
+        </a>
+
+      </section>
+
+      <!-- Save controls -->
+
+      <div id="sessionActions" class="session-actions" hidden>
+
+        <button id="saveBtn" class="primary">
+          💾 Save
+        </button>
+
+        <button id="reviewBtn">
           Review
         </button>
 
-        <button
-          id="saveBtn"
-          type="button"
-          class="primary"
-        >
-          💾 Save all
-        </button>
-
-        <button
-          id="finishBtn"
-          type="button"
-          class="finish-btn"
-        >
+        <button id="finishBtn" class="finish-btn">
           Finish session
         </button>
 
-        <button
-          id="reopenBtn"
-          type="button"
-          hidden
-        >
+        <button id="reopenBtn" hidden>
           Reopen session
         </button>
 
@@ -724,9 +452,13 @@
 
     </section>
 
-    <!-- Historical session -->
+    <!-- Read-only legacy observations -->
 
     <section id="legacyView" hidden>
+
+      <button id="backBtn">
+        ← History
+      </button>
 
       <div id="legacyContent"></div>
 
@@ -734,10 +466,7 @@
 
   </main>
 
-  <script
-    type="module"
-    src="/sessions.js"
-  ></script>
+  <script type="module" src="/sessions.js"></script>
 
 </body>
 </html>
